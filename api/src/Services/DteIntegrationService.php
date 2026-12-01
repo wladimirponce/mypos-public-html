@@ -73,7 +73,12 @@ final class DteIntegrationService
             'salida_pdf_dir' => $this->nullableString($payload['salida_pdf_dir'] ?? $previous['salida_pdf_dir'] ?? null),
             'ambiente' => $this->environment($payload['ambiente'] ?? 'CERTIFICACION'),
             'activo' => $this->bool($payload['activo'] ?? true),
-            'metadata_json' => $this->encodeJson(is_array($payload['metadata'] ?? null) ? $payload['metadata'] : []),
+            // Sin "metadata" en la petición se conserva la anterior: antes se
+            // vaciaba y un cambio de ambiente borraba el estado de la
+            // certificación SII.
+            'metadata_json' => $this->encodeJson(
+                is_array($payload['metadata'] ?? null) ? $payload['metadata'] : ($previous['metadata'] ?? [])
+            ),
         ]);
 
         $current = $this->configuracion($empresaId);
@@ -1221,6 +1226,7 @@ final class DteIntegrationService
     {
         $row['empresa_id'] = (int) $row['empresa_id'];
         $row['activo'] = (bool) (int) $row['activo'];
+        $row['metadata'] = $this->decodeJson($row['metadata_json'] ?? null) ?? [];
         if (empty($row['endpoint_http'])) {
             $row['endpoint_http'] = $_ENV['DTE_ENDPOINT_HTTP'] ?? getenv('DTE_ENDPOINT_HTTP') ?: null;
         }

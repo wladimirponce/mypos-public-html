@@ -1,0 +1,1 @@
+import{F as e,S as t}from"./index-B861-oz_.js";function n(n){return e(t,n)}export{n as t};

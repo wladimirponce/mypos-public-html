@@ -12,6 +12,12 @@ final class UploadRepository
     {
     }
 
+    /** UploadService::resolveAdminCertificate la usaba sin que existiera (error en Folios). */
+    public function connection(): PDO
+    {
+        return $this->connection;
+    }
+
     public function empresaExists(int $empresaId): bool
     {
         $statement = $this->connection->prepare('SELECT 1 FROM empresas WHERE id = :id AND activo = 1 LIMIT 1');

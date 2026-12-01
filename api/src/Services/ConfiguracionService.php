@@ -23,29 +23,33 @@ final class ConfiguracionService
     {
         $this->validateEmpresa($empresaId);
 
-        return $this->repository->empresaConfig($empresaId) ?? $this->empresaDefaults($empresaId);
+        $config = $this->repository->empresaConfig($empresaId) ?? $this->empresaDefaults($empresaId);
+        $metadata = json_decode((string) ($config['metadata_json'] ?? ''), true);
+        $config['metadata'] = is_array($metadata) ? $metadata : [];
+
+        return $config;
     }
 
     public function actualizarEmpresa(int $userId, array $payload): array
     {
         $empresaId = $this->positiveInt($payload, 'empresa_id');
         $previous = $this->empresa($empresaId);
-        $data = [
-            'empresa_id' => $empresaId,
-            'rut_empresa' => $this->nullable($payload['rut_empresa'] ?? null),
-            'razon_social' => $this->nullable($payload['razon_social'] ?? null),
-            'nombre_fantasia' => $this->nullable($payload['nombre_fantasia'] ?? null),
-            'giro' => $this->nullable($payload['giro'] ?? null),
-            'email_contacto' => $this->nullable($payload['email_contacto'] ?? null),
-            'telefono_contacto' => $this->nullable($payload['telefono_contacto'] ?? null),
-            'direccion' => $this->nullable($payload['direccion'] ?? null),
-            'comuna' => $this->nullable($payload['comuna'] ?? null),
-            'ciudad' => $this->nullable($payload['ciudad'] ?? null),
-            'region' => $this->nullable($payload['region'] ?? null),
-            'logo_url' => $this->nullable($payload['logo_url'] ?? null),
-            'sitio_web' => $this->nullable($payload['sitio_web'] ?? null),
-            'metadata_json' => $this->encodeJson($payload['metadata'] ?? null),
-        ];
+        // Un campo que no viene en la petición conserva su valor: Configuración
+        // SII solo envía giro, dirección y sus datos tributarios, y antes eso
+        // dejaba en blanco la razón social, el teléfono, el logo y el sitio web.
+        $campo = fn (string $nombre): ?string => $this->nullable(
+            array_key_exists($nombre, $payload) ? $payload[$nombre] : ($previous[$nombre] ?? null)
+        );
+        $data = ['empresa_id' => $empresaId];
+        foreach ([
+            'rut_empresa', 'razon_social', 'nombre_fantasia', 'giro', 'email_contacto', 'telefono_contacto',
+            'direccion', 'comuna', 'ciudad', 'region', 'logo_url', 'sitio_web',
+        ] as $nombre) {
+            $data[$nombre] = $campo($nombre);
+        }
+        $data['metadata_json'] = $this->encodeJson(
+            is_array($payload['metadata'] ?? null) ? $payload['metadata'] : ($previous['metadata'] ?? null)
+        );
         $this->repository->upsertEmpresaConfig($data);
         $current = $this->empresa($empresaId);
         $this->audit($empresaId, null, $userId, 'empresa.actualizar', 'empresa_configuracion', $previous, $current);
