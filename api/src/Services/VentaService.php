@@ -29,7 +29,15 @@ final class VentaService
         $this->comisiones = new ComisionService();
     }
 
-    public function registrarVenta(int $userId, array $payload): array
+    /**
+     * @param callable(int):void|null $antesDeConfirmar Paso opcional que corre
+     *        dentro de la transacción de la venta, justo antes del commit, con
+     *        el id de la venta. Si lanza una excepción, la venta se revierte.
+     *        Lo usa quien origina la venta (p. ej. convertir una cotización)
+     *        para dejar su propio cambio atómico con ella sin abrir una
+     *        transacción anidada. Las ventas del POS no lo usan.
+     */
+    public function registrarVenta(int $userId, array $payload, ?callable $antesDeConfirmar = null): array
     {
         $empresaId = $this->positiveInt($payload, 'empresa_id');
         $sucursalId = $this->positiveInt($payload, 'sucursal_id');
@@ -332,6 +340,10 @@ final class VentaService
             if ($reservaDigitalId > 0) {
                 (new \Mypos\Repositories\MyposCercaRepository($connection))
                     ->linkReservationSale($empresaId, $reservaDigitalId, $saleId);
+            }
+
+            if ($antesDeConfirmar !== null) {
+                $antesDeConfirmar($saleId);
             }
 
             $connection->commit();

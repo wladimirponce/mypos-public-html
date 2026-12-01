@@ -261,69 +261,73 @@ final class CotizacionService
 
     public function convertir(int $userId, int $id, int $empresaId, array $payload): array
     {
-        $conn = $this->repository->connection();
-        try {
-            $conn->beginTransaction();
-            $cot = $this->repository->findForUpdate($empresaId, $id);
-            if ($cot === null) {
-                throw new HttpException('Cotización no encontrada', 404);
-            }
-            if ($cot['estado'] === 'CONVERTIDA') {
-                throw new HttpException('La cotización ya fue convertida', 422);
-            }
-            if (!in_array($cot['estado'], ['APROBADA', 'ENVIADA', 'BORRADOR'], true)) {
-                throw new HttpException('No se puede convertir una cotización en estado ' . $cot['estado'], 422);
-            }
-            if ($cot['validez_hasta'] < $this->today()) {
-                $this->repository->updateEstado($id, 'VENCIDA');
-                $conn->commit();
-                throw new HttpException('La cotización está vencida', 422);
-            }
+        // Antes se abría una transacción aquí y dentro se llamaba a
+        // VentaService::registrarVenta, que abre la suya sobre la misma
+        // conexión: PDO lanzaba "There is already an active transaction" y la
+        // conversión fallaba siempre. Ahora se valida sin transacción y el
+        // enlace con la cotización corre dentro de la transacción de la venta.
+        $cot = $this->repository->findForUpdate($empresaId, $id);
+        $this->validarConvertible($cot);
+        if ($cot['validez_hasta'] < $this->today()) {
+            $this->repository->updateEstado($id, 'VENCIDA');
+            throw new HttpException('La cotización está vencida', 422);
+        }
 
-            // Preparar items para la venta
-            $items = $this->repository->items($id);
-            $ventaItems = array_map(fn($i) => [
-                'producto_id'  => $i['producto_id'],
-                'nombre'       => $i['nombre'],
-                'codigo'       => $i['codigo'],
-                'cantidad'     => (float) $i['cantidad'],
-                'precio_unit'  => (int) $i['precio_unitario'],
-                'descuento_porcentaje' => (float) $i['descuento_porcentaje'],
-            ], array_filter($items, fn($i) => $i['producto_id'] !== null));
+        // Preparar items para la venta
+        $items = $this->repository->items($id);
+        $ventaItems = array_map(fn($i) => [
+            'producto_id'  => $i['producto_id'],
+            'nombre'       => $i['nombre'],
+            'codigo'       => $i['codigo'],
+            'cantidad'     => (float) $i['cantidad'],
+            'precio_unit'  => (int) $i['precio_unitario'],
+            'descuento_porcentaje' => (float) $i['descuento_porcentaje'],
+        ], array_filter($items, fn($i) => $i['producto_id'] !== null));
 
-            if (empty($ventaItems)) {
-                throw new HttpException('La cotización no tiene ítems con producto asociado para convertir a venta', 422);
-            }
+        if (empty($ventaItems)) {
+            throw new HttpException('La cotización no tiene ítems con producto asociado para convertir a venta', 422);
+        }
 
-            $ventaPayload = array_merge($payload, [
-                'empresa_id'     => $empresaId,
-                'sucursal_id'    => $cot['sucursal_id'],
-                'cliente_id'     => $cot['cliente_id'],
-                'cotizacion_id'  => $id,
-                'items'          => $ventaItems,
-                'tipo_venta'     => $payload['tipo_venta'] ?? 'BOLETA',
-                'condicion_pago' => $payload['condicion_pago'] ?? 'CONTADO',
-            ]);
+        $ventaPayload = array_merge($payload, [
+            'empresa_id'     => $empresaId,
+            'sucursal_id'    => $cot['sucursal_id'],
+            'cliente_id'     => $cot['cliente_id'],
+            'cotizacion_id'  => $id,
+            'items'          => $ventaItems,
+            'tipo_venta'     => $payload['tipo_venta'] ?? 'BOLETA',
+            'condicion_pago' => $payload['condicion_pago'] ?? 'CONTADO',
+        ]);
 
-            $ventaService = new VentaService();
-            $ventaResult  = $ventaService->registrarVenta($userId, $ventaPayload);
-            $ventaId      = (int) ($ventaResult['venta_id'] ?? 0);
-
-            if ($ventaId > 0) {
+        // Dentro de la transacción de la venta: se vuelve a bloquear la
+        // cotización y se revalida. Si otra conversión ganó mientras tanto,
+        // se lanza la excepción y la venta se revierte (no quedan dos ventas).
+        $ventaResult = (new VentaService())->registrarVenta(
+            $userId,
+            $ventaPayload,
+            function (int $ventaId) use ($empresaId, $id): void {
+                $this->validarConvertible($this->repository->findForUpdate($empresaId, $id));
                 $this->repository->linkVenta($id, $ventaId);
             }
+        );
 
-            $conn->commit();
-            return [
-                'cotizacion_id' => $id,
-                'venta_id'      => $ventaId,
-                'estado'        => 'CONVERTIDA',
-            ];
-        } catch (Throwable $e) {
-            if ($conn->inTransaction()) {
-                $conn->rollBack();
-            }
-            throw $e;
+        return [
+            'cotizacion_id' => $id,
+            'venta_id'      => (int) ($ventaResult['venta_id'] ?? 0),
+            'estado'        => 'CONVERTIDA',
+        ];
+    }
+
+    /** @param array<string, mixed>|null $cot */
+    private function validarConvertible(?array $cot): void
+    {
+        if ($cot === null) {
+            throw new HttpException('Cotización no encontrada', 404);
+        }
+        if ($cot['estado'] === 'CONVERTIDA') {
+            throw new HttpException('La cotización ya fue convertida', 422);
+        }
+        if (!in_array($cot['estado'], ['APROBADA', 'ENVIADA', 'BORRADOR'], true)) {
+            throw new HttpException('No se puede convertir una cotización en estado ' . $cot['estado'], 422);
         }
     }
 

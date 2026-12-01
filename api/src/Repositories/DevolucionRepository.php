@@ -55,7 +55,11 @@ final class DevolucionRepository
     public function saleHasEmittedDocument(int $empresaId, int $saleId): bool
     {
         $statement = $this->connection->prepare(
-            "SELECT 1 FROM documentos
+            // documentos_emitidos es la tabla de documentos tributarios de una
+            // venta (ver docs/modulos/documentos_tributarios/estados.md). La
+            // tabla "documentos" no existe en el esquema: la consulta fallaba y
+            // toda devolución respondía error 500.
+            "SELECT 1 FROM documentos_emitidos
              WHERE empresa_id = :empresa_id AND venta_id = :venta_id
                AND estado NOT IN ('ANULADO', 'BORRADOR')
              LIMIT 1"
