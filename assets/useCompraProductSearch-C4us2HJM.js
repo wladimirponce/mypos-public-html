@@ -1,0 +1,1 @@
+import{Gt as e,It as t}from"./index-D9cMwI0t.js";import{n}from"./compraService-DqAI3m7Y.js";function r(r){let i=e(e=>e.empresaActiva);return t({queryKey:[`compras`,`productos`,i?.empresa_id,r],queryFn:()=>n.products(i?.empresa_id??0,r),enabled:!!(i?.empresa_id&&r.trim().length>=2),staleTime:2e4})}export{r as t};
