@@ -317,7 +317,10 @@ final class CotizacionService
         ];
     }
 
-    /** @param array<string, mixed>|null $cot */
+    /**
+     * @param array<string, mixed>|null $cot
+     * @phpstan-assert array<string, mixed> $cot
+     */
     private function validarConvertible(?array $cot): void
     {
         if ($cot === null) {

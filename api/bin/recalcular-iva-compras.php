@@ -43,7 +43,8 @@ $root = dirname(__DIR__);
 require $root . '/vendor/autoload.php';
 Env::loadFile(dirname($root) . '/.env');
 Env::loadFile($root . '/.env');
-date_default_timezone_set((string) Env::get('APP_TIMEZONE', 'America/Santiago'));
+$zona = Env::get('APP_TIMEZONE', 'America/Santiago');
+date_default_timezone_set(is_string($zona) && $zona !== '' ? $zona : 'America/Santiago');
 
 $opciones = getopt('', ['aplicar', 'empresa:', 'desde:', 'hasta:', 'help']);
 if (isset($opciones['help'])) {

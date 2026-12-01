@@ -347,12 +347,13 @@ final class CompraService
         $asignado = 0;
         $ultima = count($items) - 1;
         foreach ($items as $indice => $item) {
+            $neto = is_numeric($item['neto'] ?? null) ? (int) $item['neto'] : 0;
             $iva = $indice === $ultima
                 ? max(0, $ivaTotal - $asignado)
-                : (int) round((int) $item['neto'] * self::TASA_IVA);
+                : (int) round($neto * self::TASA_IVA);
             $asignado += $iva;
             $items[$indice]['iva'] = $iva;
-            $items[$indice]['total'] = (int) $item['neto'] + $iva;
+            $items[$indice]['total'] = $neto + $iva;
         }
 
         return $items;
