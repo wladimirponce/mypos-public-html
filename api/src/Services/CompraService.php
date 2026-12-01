@@ -19,6 +19,7 @@ final class CompraService
 {
     private const TIPOS = ['FACTURA_COMPRA', 'GUIA_DESPACHO_COMPRA', 'BOLETA_COMPRA'];
     private const ESTADOS = ['BORRADOR', 'CONFIRMADA', 'ANULADA'];
+    private const TASA_IVA = 0.19;
 
     private CompraRepository $repository;
 
@@ -32,7 +33,10 @@ final class CompraService
         $empresaId = $this->positiveInt($payload, 'empresa_id');
         $sucursalId = $this->positiveInt($payload, 'sucursal_id');
         $estado = strtoupper((string) ($payload['estado'] ?? 'BORRADOR'));
-        $items = $this->prepareItems($empresaId, $payload['items'] ?? []);
+        $items = self::aplicarIva(
+            $this->prepareItems($empresaId, $payload['items'] ?? []),
+            strtoupper((string) ($payload['tipo_documento'] ?? '')),
+        );
 
         $this->validateHeader($empresaId, $sucursalId, $payload, $estado);
         $totals = $this->totals($items);
@@ -291,8 +295,10 @@ final class CompraService
             $quantity = $this->quantity($item['cantidad'] ?? null);
             $cost = $this->nonNegativeInt($item, 'costo_unitario');
             $net = isset($item['neto']) ? $this->nonNegativeInt($item, 'neto') : (int) round($quantity * $cost);
-            $iva = isset($item['iva']) ? $this->nonNegativeInt($item, 'iva') : 0;
-            $total = isset($item['total']) ? $this->nonNegativeInt($item, 'total') : $net + $iva;
+            $ivaExplicito = isset($item['iva']);
+            $iva = $ivaExplicito ? $this->nonNegativeInt($item, 'iva') : 0;
+            $totalExplicito = isset($item['total']);
+            $total = $totalExplicito ? $this->nonNegativeInt($item, 'total') : $net + $iva;
 
             $prepared[] = [
                 'producto_id' => $productId,
@@ -306,6 +312,7 @@ final class CompraService
                 'neto' => $net,
                 'iva' => $iva,
                 'total' => $total,
+                'monto_explicito' => $ivaExplicito || $totalExplicito,
                 'numero_lote'       => isset($item['numero_lote']) && trim((string) $item['numero_lote']) !== ''
                     ? trim((string) $item['numero_lote']) : null,
                 'fecha_vencimiento' => $item['fecha_vencimiento'] ?? null,
@@ -314,6 +321,41 @@ final class CompraService
         }
 
         return $prepared;
+    }
+
+    /**
+     * IVA de una factura de compra: 19 % del neto total, repartido por línea
+     * (el redondeo va a la última, para que la suma coincida con la factura).
+     * Antes ninguna compra traía IVA y quedaba en $0: el Libro de Compras y el
+     * crédito fiscal del F29 salían en cero.
+     *
+     * Solo FACTURA_COMPRA: la guía de despacho no da crédito fiscal (lo da la
+     * factura que la ampara) y en la boleta el IVA no se recupera. Si quien
+     * llama ya indica el IVA o el total de alguna línea, se respetan sus montos.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    public static function aplicarIva(array $items, string $tipoDocumento): array
+    {
+        $explicitos = array_filter($items, static fn (array $item): bool => !empty($item['monto_explicito']));
+        if ($tipoDocumento !== 'FACTURA_COMPRA' || $explicitos !== [] || $items === []) {
+            return $items;
+        }
+
+        $ivaTotal = (int) round(array_sum(array_column($items, 'neto')) * self::TASA_IVA);
+        $asignado = 0;
+        $ultima = count($items) - 1;
+        foreach ($items as $indice => $item) {
+            $iva = $indice === $ultima
+                ? max(0, $ivaTotal - $asignado)
+                : (int) round((int) $item['neto'] * self::TASA_IVA);
+            $asignado += $iva;
+            $items[$indice]['iva'] = $iva;
+            $items[$indice]['total'] = (int) $item['neto'] + $iva;
+        }
+
+        return $items;
     }
 
     private function sumarStock(int $purchaseId, int $empresaId, int $sucursalId, int $userId, array $items, $connection): void

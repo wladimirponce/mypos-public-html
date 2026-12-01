@@ -465,8 +465,8 @@ final class DocumentoIaService
                 'cantidad' => $this->formatQuantity($quantity),
                 'costo_unitario' => $cost,
                 'neto' => $net,
-                'iva' => 0,
-                'total' => $net,
+                // El IVA lo calcula CompraService según el tipo de documento
+                // (antes se forzaba 0 y la compra quedaba sin crédito fiscal).
                 // Lote/vencimiento detectados por el OCR: viajan a la compra para
                 // que al confirmarla se cree el lote con su fecha de vencimiento.
                 'numero_lote' => $this->nullableString($detail['numero_lote_detectado'] ?? null),
