@@ -26,6 +26,7 @@ Estructura:
   "proveedor_nombre": null,
   "folio": null,
   "fecha_documento": null,
+  "fecha_documento_impresa": null,
   "neto": 0,
   "iva": 0,
   "exento": 0,
@@ -51,6 +52,8 @@ Reglas:
 - Montos CLP como enteros.
 - Cantidades como decimal.
 - Fechas YYYY-MM-DD si es posible.
+- En Chile las fechas se escriben DIA-MES-AÑO: "01-12-2026" o "01/12/2026" es el 1 de diciembre de 2026 (fecha_documento "2026-12-01"), nunca el 12 de enero.
+- fecha_documento_impresa: la fecha de emision copiada tal como aparece impresa en el documento, sin cambiarle el formato.
 - RUT chileno como string.
 - Codigos EAN/UPC numericos de 8 a 14 digitos van en codigo_barra_detectado, no en codigo_detectado.
 - numero_lote_detectado: numero/codigo de lote impreso junto al producto (ej. "LOTE: A1234", "L. 2026-05"); null si no aparece.
@@ -238,7 +241,11 @@ PROMPT;
             'proveedor_rut' => $this->nullableString($json['proveedor_rut'] ?? null),
             'proveedor_nombre' => $this->nullableString($json['proveedor_nombre'] ?? null),
             'folio' => $this->nullableString($json['folio'] ?? null),
-            'fecha_documento' => $this->nullableString($json['fecha_documento'] ?? null),
+            'fecha_documento' => self::fechaDocumento(
+                $this->nullableString($json['fecha_documento_impresa'] ?? null),
+                $this->nullableString($json['fecha_documento'] ?? null),
+            ),
+            'fecha_documento_impresa' => $this->nullableString($json['fecha_documento_impresa'] ?? null),
             'neto' => $this->intAtLeast($json['neto'] ?? 0),
             'iva' => $this->intAtLeast($json['iva'] ?? 0),
             'exento' => $this->intAtLeast($json['exento'] ?? 0),
@@ -267,6 +274,30 @@ PROMPT;
             'fecha_vencimiento_detectada' => $this->isoDateOrNull($item['fecha_vencimiento_detectada'] ?? null),
             'confianza' => $this->confidence($item['confianza'] ?? 0),
         ];
+    }
+
+    /**
+     * Fecha de emisión en YYYY-MM-DD. Si la fecha impresa es numérica
+     * (01-12-2026, 1/12/26, 01.12.2026) se interpreta día-mes-año, como se
+     * escribe en Chile: el modelo a veces la leía mes-día y entregaba
+     * 2026-01-12. Si no, se acepta la fecha ISO que entregó el modelo.
+     */
+    public static function fechaDocumento(?string $impresa, ?string $iso): ?string
+    {
+        if ($impresa !== null && preg_match('/^\s*(\d{1,2})\s*[-\/.]\s*(\d{1,2})\s*[-\/.]\s*(\d{2}|\d{4})\s*$/', $impresa, $m)) {
+            $dia = (int) $m[1];
+            $mes = (int) $m[2];
+            $anio = strlen($m[3]) === 2 ? 2000 + (int) $m[3] : (int) $m[3];
+            if (checkdate($mes, $dia, $anio)) {
+                return sprintf('%04d-%02d-%02d', $anio, $mes, $dia);
+            }
+        }
+        if ($iso === null || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $iso)) {
+            return null;
+        }
+        [$y, $mo, $d] = array_map('intval', explode('-', $iso));
+
+        return checkdate($mo, $d, $y) ? $iso : null;
     }
 
     /** Acepta solo fechas ISO YYYY-MM-DD válidas; cualquier otra cosa => null. */
