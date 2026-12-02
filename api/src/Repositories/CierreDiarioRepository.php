@@ -164,6 +164,8 @@ final class CierreDiarioRepository
 
     public function updateClosure(int $id, array $data): void
     {
+        // PDO rechaza parámetros sin placeholder (HY093): el UPDATE no usa estas claves.
+        unset($data['empresa_id'], $data['sucursal_id'], $data['fecha_cierre']);
         $data['id'] = $id;
         $statement = $this->connection->prepare(
             'UPDATE cierres_diarios
