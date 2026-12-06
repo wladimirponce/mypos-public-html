@@ -233,6 +233,71 @@ final class ReporteRepository
         return $resultado;
     }
 
+    /**
+     * Utilidad bruta por producto en pesos netos, con el mismo criterio que `utilidadPeriodo`:
+     * costo histórico de la línea o, si falta, el costo actual del producto (estimado). Las líneas
+     * sin ningún costo no entran al ranking; se cuentan aparte en `utilidadPeriodo`.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function utilidadPorProducto(int $empresaId, ?int $sucursalId, string $from, string $to): array
+    {
+        $costo = self::COSTO_PRODUCTO_SQL;
+        // GROUP BY solo por producto_id: código y nombre de venta_detalles son snapshots por venta.
+        $statement = $this->connection->prepare(
+            "SELECT vd.producto_id,
+                    MAX(vd.codigo_producto) AS codigo,
+                    MAX(vd.nombre_producto) AS nombre,
+                    COALESCE(SUM(vd.cantidad), 0) AS cantidad,
+                    COALESCE(SUM(vd.total - vd.impuesto_total), 0) AS venta_neta,
+                    COALESCE(SUM(vd.cantidad * CASE WHEN vd.costo_unitario > 0 THEN vd.costo_unitario ELSE {$costo} END), 0) AS costo,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario > 0 THEN 0 ELSE 1 END), 0) AS lineas_costo_estimado
+             FROM venta_detalles vd
+             INNER JOIN ventas v ON v.id = vd.venta_id AND v.empresa_id = vd.empresa_id
+             LEFT JOIN productos p ON p.id = vd.producto_id AND p.empresa_id = vd.empresa_id
+             WHERE {$this->salesWhere($sucursalId, 'v')}
+               AND (vd.costo_unitario > 0 OR {$costo} > 0)
+             GROUP BY vd.producto_id"
+        );
+        $statement->execute($this->salesParams($empresaId, $sucursalId, $from, $to));
+
+        return $statement->fetchAll();
+    }
+
+    /**
+     * Devoluciones del periodo por producto (por fecha de la devolución), con el mismo cálculo
+     * que `utilidadPeriodo`: neto proporcional de la línea y costo de la venta original.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function devolucionesPorProducto(int $empresaId, ?int $sucursalId, string $from, string $to): array
+    {
+        $costo = self::COSTO_PRODUCTO_SQL;
+        $sucursal = $sucursalId !== null ? ' AND d.sucursal_id = :sucursal_id' : '';
+        $statement = $this->connection->prepare(
+            "SELECT dd.producto_id,
+                    MAX(vd.codigo_producto) AS codigo,
+                    MAX(vd.nombre_producto) AS nombre,
+                    COALESCE(SUM(dd.cantidad), 0) AS cantidad,
+                    COALESCE(SUM(CASE WHEN vd.total > 0
+                        THEN dd.total_linea * (vd.total - vd.impuesto_total) / vd.total ELSE 0 END), 0) AS venta_neta,
+                    COALESCE(SUM(dd.cantidad * CASE WHEN vd.costo_unitario > 0 THEN vd.costo_unitario ELSE {$costo} END), 0) AS costo
+             FROM devoluciones d
+             INNER JOIN devolucion_detalles dd ON dd.devolucion_id = d.id AND dd.empresa_id = d.empresa_id
+             INNER JOIN venta_detalles vd ON vd.id = dd.venta_detalle_id AND vd.empresa_id = d.empresa_id
+             INNER JOIN ventas v ON v.id = d.venta_id AND v.empresa_id = d.empresa_id AND v.estado <> 'ANULADA'
+             LEFT JOIN productos p ON p.id = dd.producto_id AND p.empresa_id = d.empresa_id
+             WHERE d.empresa_id = :empresa_id
+               AND d.created_at >= :fecha_desde
+               AND d.created_at < DATE_ADD(:fecha_hasta, INTERVAL 1 DAY){$sucursal}
+               AND (vd.costo_unitario > 0 OR {$costo} > 0)
+             GROUP BY dd.producto_id"
+        );
+        $statement->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+
+        return $statement->fetchAll();
+    }
+
     /** @return array<string, float> Fila de agregados con cada valor numérico como float. */
     private function numericRow(mixed $row): array
     {

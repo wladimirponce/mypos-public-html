@@ -84,6 +84,11 @@ ROUTER_CASES = [
     ("cual fue la utilidad del mes pasado", "utilidad", None, "mes_anterior"),
     ("cuanto gane este mes", "utilidad", None, "mes"),
     ("ganancia de la semana", "utilidad", None, "semana"),
+    # Ganancia por producto (prospecto minimarket 2026-12-06)
+    ("que productos me dejan mas ganancia", "rentabilidad_productos", None, ""),
+    ("cuales son los productos mas rentables del mes pasado", "rentabilidad_productos", None, "mes_anterior"),
+    ("que producto tiene mas margen", "rentabilidad_productos", None, ""),
+    ("que estoy vendiendo bajo costo", "rentabilidad_productos", None, ""),
     ("cuantos folios quedan", "folios", None, None),
     ("folios disponibles de boletas", "folios", None, None),
     # Compras

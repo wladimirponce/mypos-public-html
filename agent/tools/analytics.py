@@ -48,6 +48,26 @@ async def capital_inmovilizado(empresa_id: int, dias: int = 90) -> str:
     return "\n".join(lines)
 
 
+def clp(valor) -> str:
+    monto = int(valor or 0)
+    texto = f"${abs(monto):,.0f}".replace(",", ".")
+    return f"-{texto}" if monto < 0 else texto
+
+
+def _params_periodo(mes: str, fecha_desde: str, fecha_hasta: str, sucursal_id: int | None) -> dict:
+    """`mes` (YYYY-MM) o rango de fechas; sin nada, el mes en curso."""
+    if fecha_desde and fecha_hasta:
+        params: dict = {"fecha_desde": fecha_desde, "fecha_hasta": fecha_hasta}
+    else:
+        if not mes:
+            from cl_time import today
+            mes = today().strftime("%Y-%m")
+        params = {"mes": mes}
+    if sucursal_id:
+        params["sucursal_id"] = sucursal_id
+    return params
+
+
 @tool
 async def utilidad_periodo(
     empresa_id: int,
@@ -61,26 +81,12 @@ async def utilidad_periodo(
     Usa `mes` (YYYY-MM) para un mes completo, o `fecha_desde`/`fecha_hasta` (YYYY-MM-DD).
     Sin fechas, informa el mes en curso.
     """
-    params: dict = {}
-    if fecha_desde and fecha_hasta:
-        params = {"fecha_desde": fecha_desde, "fecha_hasta": fecha_hasta}
-    else:
-        if not mes:
-            from cl_time import today
-            mes = today().strftime("%Y-%m")
-        params = {"mes": mes}
-    if sucursal_id:
-        params["sucursal_id"] = sucursal_id
+    params = _params_periodo(mes, fecha_desde, fecha_hasta, sucursal_id)
 
     data = await web_get("/v1/reportes/utilidad", empresa_id, params)
     payload = data.get("data") or {}
     if not data.get("success"):
         return data.get("message", "No fue posible calcular la utilidad.")
-
-    def clp(valor) -> str:
-        monto = int(valor or 0)
-        texto = f"${abs(monto):,.0f}".replace(",", ".")
-        return f"-{texto}" if monto < 0 else texto
 
     lines = [f"Utilidad del {payload.get('fecha_desde')} al {payload.get('fecha_hasta')}:"]
     lines.extend(payload.get("mensajes") or [])
@@ -98,5 +104,38 @@ async def utilidad_periodo(
         lines.append(f"- Período anterior: utilidad neta {clp(anterior.get('utilidad_neta'))}.")
     if payload.get("advertencia"):
         lines.append(str(payload["advertencia"]))
+    lines.append("Detalle completo en Informes → Utilidad del mes.")
+    return "\n".join(lines)
+
+
+@tool
+async def rentabilidad_productos(
+    empresa_id: int,
+    mes: str = "",
+    fecha_desde: str = "",
+    fecha_hasta: str = "",
+    sucursal_id: int | None = None,
+    top: int = 10,
+) -> str:
+    """Qué productos dejan más ganancia (en pesos, sin impuestos) y cuáles se venden bajo costo o con poco margen.
+
+    Usa `mes` (YYYY-MM) para un mes completo, o `fecha_desde`/`fecha_hasta` (YYYY-MM-DD).
+    Sin fechas, informa el mes en curso.
+    """
+    params = _params_periodo(mes, fecha_desde, fecha_hasta, sucursal_id)
+    params["limit"] = max(1, min(int(top or 10), 50))
+
+    data = await web_get("/v1/reportes/utilidad/productos", empresa_id, params)
+    payload = data.get("data") or {}
+    if not data.get("success"):
+        return data.get("message", "No fue posible calcular la ganancia por producto.")
+
+    lines = [f"Ganancia por producto del {payload.get('fecha_desde')} al {payload.get('fecha_hasta')}:"]
+    for i, p in enumerate(payload.get("mas_rentables") or [], start=1):
+        margen = f" ({p['margen_pct']}%)" if p.get("margen_pct") is not None else ""
+        lines.append(f"{i}. {p.get('nombre')}: {clp(p.get('utilidad'))}{margen}")
+    # El primer mensaje repite la lista de arriba; el resto (participación, bajo costo,
+    # margen bajo, costos estimados) agrega información.
+    lines.extend(m for m in (payload.get("mensajes") or []) if not str(m).startswith("Los productos que más ganancia"))
     lines.append("Detalle completo en Informes → Utilidad del mes.")
     return "\n".join(lines)

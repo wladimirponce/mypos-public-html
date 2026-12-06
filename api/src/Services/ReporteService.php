@@ -13,6 +13,9 @@ use Mypos\Repositories\ReporteRepository;
 
 final class ReporteService
 {
+    /** Margen bajo el cual un producto "casi no deja ganancia". */
+    public const MARGEN_BAJO_PCT = 10.0;
+
     private ReporteRepository $repository;
 
     public function __construct(?ReporteRepository $repository = null)
@@ -435,16 +438,7 @@ final class ReporteService
      */
     public function utilidadPeriodo(array $filters): array
     {
-        $mesTexto = is_string($filters['mes'] ?? null) ? $filters['mes'] : '';
-        if ($mesTexto !== '' && empty($filters['fecha_desde']) && empty($filters['fecha_hasta'])) {
-            $mes = DateTimeImmutable::createFromFormat('!Y-m', $mesTexto);
-            if (!$mes || $mes->format('Y-m') !== $mesTexto) {
-                throw new HttpException('mes invalido, use el formato YYYY-MM', 422);
-            }
-            $filters['fecha_desde'] = $mes->format('Y-m-01');
-            $filters['fecha_hasta'] = $mes->format('Y-m-t');
-        }
-        [$empresaId, $sucursalId, $from, $to] = $this->filters($filters);
+        [$empresaId, $sucursalId, $from, $to] = $this->filters($this->conMes($filters));
 
         $actual = self::calcularUtilidad(
             $this->repository->utilidadPeriodo($empresaId, $sucursalId, $from, $to),
@@ -590,6 +584,181 @@ final class ReporteService
             ],
             'mensajes' => $mensajes,
         ];
+    }
+
+    /**
+     * Qué productos dejan más ganancia y cuáles casi nada o pierden plata, en pesos netos.
+     * Acepta `mes=YYYY-MM` o `fecha_desde`/`fecha_hasta`, y `limit` (1-100, default 10).
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, mixed>
+     */
+    public function utilidadPorProducto(array $filters): array
+    {
+        [$empresaId, $sucursalId, $from, $to] = $this->filters($this->conMes($filters));
+        $limit = $this->limit($filters['limit'] ?? 10);
+
+        return [
+            'empresa_id' => $empresaId,
+            'sucursal_id' => $sucursalId,
+            'fecha_desde' => $from,
+            'fecha_hasta' => $to,
+        ] + self::rankingRentabilidad(
+            $this->repository->utilidadPorProducto($empresaId, $sucursalId, $from, $to),
+            $limit,
+            $this->repository->devolucionesPorProducto($empresaId, $sucursalId, $from, $to)
+        );
+    }
+
+    /**
+     * Cálculo puro del ranking a partir de las filas por producto del repositorio. Las
+     * devoluciones del periodo restan venta, costo y unidades del producto, igual que en la
+     * utilidad del mes, así la suma del ranking cuadra con la utilidad bruta.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @param array<int, array<string, mixed>> $devoluciones
+     * @return array<string, mixed>
+     */
+    public static function rankingRentabilidad(array $rows, int $limit, array $devoluciones = []): array
+    {
+        $num = static fn (mixed $valor): float => is_numeric($valor) ? (float) $valor : 0.0;
+        $texto = static fn (mixed $valor): string => is_scalar($valor) ? (string) $valor : '';
+
+        /** @var array<int, array{codigo: string, nombre: string, cantidad: float, venta: float, costo: float, estimado: bool}> $porProducto */
+        $porProducto = [];
+        $acumular = static function (array $row, int $signo) use (&$porProducto, $num, $texto): void {
+            $id = (int) $num($row['producto_id'] ?? 0);
+            $actual = $porProducto[$id] ?? ['codigo' => '', 'nombre' => '', 'cantidad' => 0.0, 'venta' => 0.0, 'costo' => 0.0, 'estimado' => false];
+            $porProducto[$id] = [
+                'codigo' => $actual['codigo'] !== '' ? $actual['codigo'] : $texto($row['codigo'] ?? ''),
+                'nombre' => $actual['nombre'] !== '' ? $actual['nombre'] : $texto($row['nombre'] ?? ''),
+                'cantidad' => $actual['cantidad'] + $signo * $num($row['cantidad'] ?? 0),
+                'venta' => $actual['venta'] + $signo * $num($row['venta_neta'] ?? 0),
+                'costo' => $actual['costo'] + $signo * $num($row['costo'] ?? 0),
+                'estimado' => $actual['estimado'] || $num($row['lineas_costo_estimado'] ?? 0) > 0,
+            ];
+        };
+        foreach ($rows as $row) {
+            $acumular($row, 1);
+        }
+        foreach ($devoluciones as $row) {
+            $acumular($row, -1);
+        }
+
+        $items = [];
+        foreach ($porProducto as $productoId => $p) {
+            $ventaNeta = (int) round($p['venta']);
+            $costo = (int) round($p['costo']);
+            if ($ventaNeta === 0 && $costo === 0) {
+                continue; // vendido y devuelto completo en el periodo
+            }
+            $utilidad = $ventaNeta - $costo;
+            $items[] = [
+                'producto_id' => $productoId,
+                'codigo' => $p['codigo'],
+                'nombre' => $p['nombre'] !== '' ? $p['nombre'] : 'Sin nombre',
+                'cantidad' => round($p['cantidad'], 3),
+                'venta_neta' => $ventaNeta,
+                'costo' => $costo,
+                'utilidad' => $utilidad,
+                'margen_pct' => $ventaNeta > 0 ? round($utilidad / $ventaNeta * 100, 1) : null,
+                'costo_estimado' => $p['estimado'],
+            ];
+        }
+
+        $utilidadTotal = array_sum(array_column($items, 'utilidad'));
+        $gananciaPositiva = array_sum(array_filter(array_column($items, 'utilidad'), static fn (int $u): bool => $u > 0));
+
+        $masRentables = array_values(array_filter($items, static fn (array $i): bool => $i['utilidad'] > 0));
+        usort($masRentables, static fn (array $a, array $b): int => $b['utilidad'] <=> $a['utilidad']);
+        $masRentables = array_map(static fn (array $i): array => $i + [
+            'participacion_pct' => $gananciaPositiva > 0 ? round($i['utilidad'] / $gananciaPositiva * 100, 1) : null,
+        ], array_slice($masRentables, 0, $limit));
+
+        $bajoCosto = array_values(array_filter($items, static fn (array $i): bool => $i['utilidad'] < 0));
+        usort($bajoCosto, static fn (array $a, array $b): int => $a['utilidad'] <=> $b['utilidad']);
+
+        $margenBajo = array_values(array_filter(
+            $items,
+            static fn (array $i): bool => $i['utilidad'] >= 0 && $i['margen_pct'] !== null && $i['margen_pct'] < self::MARGEN_BAJO_PCT
+        ));
+        usort($margenBajo, static fn (array $a, array $b): int => [$a['margen_pct'], $b['venta_neta']] <=> [$b['margen_pct'], $a['venta_neta']]);
+
+        $fmt = static fn (int $monto): string => ($monto < 0 ? '-$' : '$') . number_format(abs($monto), 0, ',', '.');
+        $pctTexto = static fn (float $valor): string => rtrim(rtrim(number_format($valor, 1, ',', '.'), '0'), ',');
+        $nombres = static fn (array $lista, callable $detalle): string => implode(', ', array_map(
+            static fn (array $i): string => $i['nombre'] . ' (' . $detalle($i) . ')',
+            array_slice($lista, 0, 5)
+        ));
+
+        $mensajes = [];
+        if ($items === []) {
+            $mensajes[] = 'No hay ventas con precio de compra en este período, así que no se puede saber qué productos dejan más ganancia.';
+        } else {
+            $top = array_slice($masRentables, 0, 5);
+            if ($top !== []) {
+                $mensajes[] = sprintf(
+                    'Los productos que más ganancia te dejaron: %s.',
+                    $nombres($top, static fn (array $i): string => $fmt($i['utilidad']))
+                );
+                $participacion = array_sum(array_column($top, 'utilidad'));
+                if ($gananciaPositiva > 0 && count($items) > count($top)) {
+                    $mensajes[] = sprintf(
+                        'Esos %d productos suman el %s%% de tu ganancia: cuida que nunca te falten.',
+                        count($top), $pctTexto($participacion / $gananciaPositiva * 100)
+                    );
+                }
+            }
+            if ($bajoCosto !== []) {
+                $mensajes[] = sprintf(
+                    '%d producto(s) se vendieron bajo su costo: %s. Revisa su precio de venta o lo que pagas por ellos.',
+                    count($bajoCosto), $nombres($bajoCosto, static fn (array $i): string => 'pierdes ' . $fmt((int) -$i['utilidad']))
+                );
+            }
+            if ($margenBajo !== []) {
+                $mensajes[] = sprintf(
+                    '%d producto(s) dejan menos de %s%% de ganancia: %s.',
+                    count($margenBajo), $pctTexto(self::MARGEN_BAJO_PCT),
+                    $nombres($margenBajo, static fn (array $i): string => $pctTexto((float) $i['margen_pct']) . '%')
+                );
+            }
+            if (in_array(true, array_column($items, 'costo_estimado'), true)) {
+                $mensajes[] = 'Algunos productos se vendieron antes de cargar su costo; para esos se usó el costo actual.';
+            }
+        }
+
+        return [
+            'productos_con_venta' => count($items),
+            'utilidad_total' => $utilidadTotal,
+            'margen_bajo_pct' => self::MARGEN_BAJO_PCT,
+            'mas_rentables' => $masRentables,
+            'bajo_costo' => array_slice($bajoCosto, 0, $limit),
+            'total_bajo_costo' => count($bajoCosto),
+            'margen_bajo' => array_slice($margenBajo, 0, $limit),
+            'total_margen_bajo' => count($margenBajo),
+            'mensajes' => $mensajes,
+        ];
+    }
+
+    /**
+     * Traduce `mes=YYYY-MM` a `fecha_desde`/`fecha_hasta` cuando no vienen fechas explícitas.
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, mixed>
+     */
+    private function conMes(array $filters): array
+    {
+        $mesTexto = is_string($filters['mes'] ?? null) ? $filters['mes'] : '';
+        if ($mesTexto !== '' && empty($filters['fecha_desde']) && empty($filters['fecha_hasta'])) {
+            $mes = DateTimeImmutable::createFromFormat('!Y-m', $mesTexto);
+            if (!$mes || $mes->format('Y-m') !== $mesTexto) {
+                throw new HttpException('mes invalido, use el formato YYYY-MM', 422);
+            }
+            $filters['fecha_desde'] = $mes->format('Y-m-01');
+            $filters['fecha_hasta'] = $mes->format('Y-m-t');
+        }
+
+        return $filters;
     }
 
     private function comparativoPeriodoAnterior(int $empresaId, ?int $sucursalId, string $from, string $to): array

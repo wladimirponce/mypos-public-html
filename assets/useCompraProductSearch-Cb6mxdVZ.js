@@ -1,1 +1,0 @@
-import{Kt as e,Lt as t}from"./index-BjURfdHL.js";import{n}from"./compraService-CGVUzKe9.js";function r(r){let i=e(e=>e.empresaActiva);return t({queryKey:[`compras`,`productos`,i?.empresa_id,r],queryFn:()=>n.products(i?.empresa_id??0,r),enabled:!!(i?.empresa_id&&r.trim().length>=2),staleTime:2e4})}export{r as t};

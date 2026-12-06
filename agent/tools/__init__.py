@@ -8,7 +8,9 @@ from tools.folios import estado_folios_sii
 from tools.caja import estado_cajas
 from tools.escalate import guia_accion_manual
 from tools.exportar import exportar_excel_a_correo
-from tools.analytics import calidad_datos, analitica_negocio, capital_inmovilizado, utilidad_periodo
+from tools.analytics import (
+    calidad_datos, analitica_negocio, capital_inmovilizado, utilidad_periodo, rentabilidad_productos,
+)
 
 ALL_TOOLS = [
     # Ventas
@@ -32,6 +34,7 @@ ALL_TOOLS = [
     analitica_negocio,
     capital_inmovilizado,
     utilidad_periodo,
+    rentabilidad_productos,
     # SII
     estado_folios_sii,
     # Exportaciones (Excel al correo registrado de la empresa)

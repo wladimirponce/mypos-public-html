@@ -117,6 +117,7 @@ def _tool_for_intent(intent: str) -> str:
         "cierres": "cierres_pendientes",
         "iva": "resumen_iva",
         "utilidad": "utilidad_periodo",
+        "rentabilidad_productos": "rentabilidad_productos",
         "compras": "compras_pendientes",
         "folios": "estado_folios_sii",
         "cliente": "buscar_cliente",
@@ -457,7 +458,8 @@ _HELP_TEXT = (
     "• Reposición: '¿qué me sugieres reponer?'\n"
     "• Cajas: 'estado de las cajas', 'cierres pendientes'\n"
     "• Compras: 'órdenes de compra pendientes'\n"
-    "• Finanzas: 'IVA del mes', '¿cuánto pago al SII?'\n"
+    "• Finanzas: 'IVA del mes', '¿cuánto pago al SII?', '¿cuánto estoy ganando?', "
+    "'¿qué productos me dejan más ganancia?'\n"
     "• SII: '¿cuántos folios quedan?'\n"
     "• Clientes: 'busca al cliente Juan Pérez', 'cliente RUT 12345678-9'\n"
     "• Exportar: 'envíame un excel del maestro de productos al correo', "
@@ -586,6 +588,21 @@ def _is_iva_query(text: str) -> bool:
     return _contains_any(text, ("iva", "impuesto", "debito fiscal", "credito fiscal",
                                 "libro iva", "cuanto pago sii", "pago al sii",
                                 "pagar al sii", "pagarle al sii", "declaracion"))
+
+
+def _is_product_profit_query(text: str) -> bool:
+    """
+    Ganancia POR producto: "qué productos me dejan más ganancia", "productos más
+    rentables", "qué vendo bajo costo". Va antes que utilidad y top_productos.
+    """
+    if _contains_any(text, ("bajo costo", "bajo el costo", "vendo a perdida", "vendiendo a perdida",
+                            "productos rentables", "producto rentable", "mas rentable", "mas rentables",
+                            "menos rentable", "menos rentables")):
+        return True
+    if not _contains_any(text, ("producto", "productos", "articulo", "articulos")):
+        return False
+    return _contains_any(text, ("ganancia", "rentab", "margen", "utilidad", "dejan mas", "deja mas",
+                                "ganan mas", "gana mas", "gano mas", "pierdo", "perdida"))
 
 
 def _is_profit_query(text: str) -> bool:
@@ -843,8 +860,8 @@ async def _dispatch_intent(
             "empresa_id": empresa_id, "sucursal_id": sucursal_id,
         }), thread_id)
 
-    if intent == "utilidad":
-        from tools.analytics import utilidad_periodo
+    if intent in ("utilidad", "rentabilidad_productos"):
+        from tools.analytics import rentabilidad_productos, utilidad_periodo
         today = cl_time.today()
         if periodo == "mes_anterior":
             mes = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
@@ -854,6 +871,10 @@ async def _dispatch_intent(
         else:
             fd, ft = _periodo_a_fechas(periodo)
             args = {"fecha_desde": fd, "fecha_hasta": ft}
+        if intent == "rentabilidad_productos":
+            return await _direct(rentabilidad_productos.ainvoke({
+                "empresa_id": empresa_id, "sucursal_id": sucursal_id, "top": top or 10, **args,
+            }), thread_id)
         return await _direct(utilidad_periodo.ainvoke({
             "empresa_id": empresa_id, "sucursal_id": sucursal_id, **args,
         }), thread_id)
@@ -1020,6 +1041,8 @@ def _detect_intent_rules(text: str, raw: str) -> tuple[Optional[str], str, str]:
         # query = tipo de exportación; si no se reconoce el tema, igual se
         # despacha a "exportar" y la tool responde el menú de tipos.
         return "exportar", _extract_export_tipo(text), _detect_explicit_period(text)
+    if _is_product_profit_query(text):
+        return "rentabilidad_productos", "", _detect_explicit_period(text)
     if _is_profit_query(text):
         return "utilidad", "", _detect_explicit_period(text)
     if _is_top_products_query(text):
