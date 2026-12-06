@@ -876,6 +876,7 @@ $inteligenciaController = new InteligenciaController();
 $router->get('/api/v1/inteligencia/alertas', protectedRoute([$inteligenciaController, 'alertas'], 'reportes.ver'));
 $router->get('/api/v1/analytics/impacto-inteligencia', protectedRoute([$inteligenciaController, 'impacto'], 'reportes.ver'));
 $router->post('/api/v1/inteligencia/feedback', protectedRoute([$inteligenciaController, 'feedback'], 'reportes.ver'));
+$router->get('/api/v1/reportes/utilidad', protectedRoute([$reporteController, 'utilidad'], 'reportes.ver'));
 $router->get('/api/v1/reportes/salud-financiera', protectedRoute([$reporteController, 'saludFinanciera'], 'reportes.ver'));
 $router->get('/api/v1/reportes/resumen-ventas', protectedRoute([$reporteController, 'resumenVentas'], 'reportes.ver'));
 $router->get('/api/v1/reportes/ventas-por-dia', protectedRoute([$reporteController, 'ventasPorDia'], 'reportes.ver'));

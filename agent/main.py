@@ -116,6 +116,7 @@ def _tool_for_intent(intent: str) -> str:
         "cajas": "estado_cajas",
         "cierres": "cierres_pendientes",
         "iva": "resumen_iva",
+        "utilidad": "utilidad_periodo",
         "compras": "compras_pendientes",
         "folios": "estado_folios_sii",
         "cliente": "buscar_cliente",
@@ -587,6 +588,19 @@ def _is_iva_query(text: str) -> bool:
                                 "pagar al sii", "pagarle al sii", "declaracion"))
 
 
+def _is_profit_query(text: str) -> bool:
+    """
+    Utilidad del negocio en un período. REGLA DE HUMILDAD: si pregunta por
+    producto(s) ("qué productos dejan más ganancia") no es la utilidad total:
+    decide el clasificador.
+    """
+    if _contains_any(text, ("producto", "productos", "articulo", "articulos", "proveedor")):
+        return False
+    return _contains_any(text, ("utilidad", "ganancia", "ganando", "ganado", "gane ", "gane?",
+                                "cuanto gano", "cuanto gane", "margen del mes",
+                                "rentabilidad del negocio", "estoy perdiendo"))
+
+
 def _is_purchase_query(text: str) -> bool:
     return _contains_any(text, ("compra", "compras", "orden de compra", "ordenes de compra",
                                 "oc pendiente", "pedido pendiente"))
@@ -829,6 +843,21 @@ async def _dispatch_intent(
             "empresa_id": empresa_id, "sucursal_id": sucursal_id,
         }), thread_id)
 
+    if intent == "utilidad":
+        from tools.analytics import utilidad_periodo
+        today = cl_time.today()
+        if periodo == "mes_anterior":
+            mes = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+            args = {"mes": mes}
+        elif periodo in ("", "mes"):
+            args = {"mes": today.strftime("%Y-%m")}
+        else:
+            fd, ft = _periodo_a_fechas(periodo)
+            args = {"fecha_desde": fd, "fecha_hasta": ft}
+        return await _direct(utilidad_periodo.ainvoke({
+            "empresa_id": empresa_id, "sucursal_id": sucursal_id, **args,
+        }), thread_id)
+
     if intent == "iva":
         from tools.libros import resumen_iva
         return await _direct(resumen_iva.ainvoke({"empresa_id": empresa_id}), thread_id)
@@ -991,6 +1020,8 @@ def _detect_intent_rules(text: str, raw: str) -> tuple[Optional[str], str, str]:
         # query = tipo de exportación; si no se reconoce el tema, igual se
         # despacha a "exportar" y la tool responde el menú de tipos.
         return "exportar", _extract_export_tipo(text), _detect_explicit_period(text)
+    if _is_profit_query(text):
+        return "utilidad", "", _detect_explicit_period(text)
     if _is_top_products_query(text):
         return "top_productos", "", _detect_explicit_period(text)
     if _is_sales_query(text):

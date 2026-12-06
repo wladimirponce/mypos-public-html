@@ -8,6 +8,9 @@ use PDO;
 
 final class ReporteRepository
 {
+    /** Costo actual del producto (alias `p`), para líneas vendidas sin costo histórico. */
+    private const COSTO_PRODUCTO_SQL = 'COALESCE(NULLIF(p.costo_actual, 0), NULLIF(p.precio_costo, 0), 0)';
+
     public function __construct(private readonly PDO $connection)
     {
     }
@@ -119,7 +122,6 @@ final class ReporteRepository
             'SELECT COALESCE(SUM(v.total), 0) AS total_ventas,
                     COALESCE(SUM(v.impuesto_total), 0) AS total_impuestos,
                     COALESCE(SUM(v.descuento_total), 0) AS total_descuentos,
-                    COALESCE(SUM(v.margen_total), 0) AS total_margen_estimado,
                     COUNT(v.id) AS cantidad_ventas
              FROM ventas v
              WHERE ' . $this->salesWhere($sucursalId, 'v')
@@ -127,10 +129,149 @@ final class ReporteRepository
         $statement->execute($this->salesParams($empresaId, $sucursalId, $from, $to));
         $fetched = $statement->fetch();
         $summary = is_array($fetched) ? $fetched : [];
+        $summary['total_margen_estimado'] = $this->margenNeto($empresaId, $sucursalId, $from, $to);
         $summary['cantidad_productos'] = $this->cantidadProductos($empresaId, $sucursalId, $from, $to);
         $summary['dias_cerrados'] = $this->closedDays($empresaId, $sucursalId, $from, $to);
 
         return $summary;
+    }
+
+    /**
+     * Margen bruto del periodo en pesos netos: venta sin impuestos menos costo. No usa
+     * `ventas.margen_total`, que se guarda con IVA incluido (y alimenta comisiones por margen).
+     * Mismo criterio de costo que `utilidadPeriodo`: histórico, si falta el actual del producto,
+     * y las líneas sin ningún costo no suman margen.
+     */
+    private function margenNeto(int $empresaId, ?int $sucursalId, string $from, string $to): int
+    {
+        $costo = self::COSTO_PRODUCTO_SQL;
+        $statement = $this->connection->prepare(
+            "SELECT COALESCE(SUM(CASE
+                        WHEN vd.costo_unitario > 0 THEN vd.total - vd.impuesto_total - vd.costo_unitario * vd.cantidad
+                        WHEN {$costo} > 0 THEN vd.total - vd.impuesto_total - {$costo} * vd.cantidad
+                        ELSE 0 END), 0) AS margen
+             FROM venta_detalles vd
+             INNER JOIN ventas v ON v.id = vd.venta_id AND v.empresa_id = vd.empresa_id
+             LEFT JOIN productos p ON p.id = vd.producto_id AND p.empresa_id = vd.empresa_id
+             WHERE {$this->salesWhere($sucursalId, 'v')}"
+        );
+        $statement->execute($this->salesParams($empresaId, $sucursalId, $from, $to));
+        $margen = $this->numericRow($statement->fetch())['margen'] ?? 0.0;
+
+        return (int) round($margen);
+    }
+
+    /**
+     * Agregados para el informe de utilidad del periodo. Todo en pesos netos (sin IVA ni impuestos
+     * adicionales), que es como se registra el costo de compra.
+     *
+     * Costo de cada línea vendida: el costo histórico guardado al vender. Si la venta se hizo sin
+     * costo (costo_unitario = 0) pero el producto ya tiene costo cargado, se estima con el costo
+     * actual y se informa aparte. Lo que sigue sin costo queda fuera de la utilidad bruta.
+     *
+     * @return array<string, float>
+     */
+    public function utilidadPeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): array
+    {
+        $costoProducto = self::COSTO_PRODUCTO_SQL;
+
+        $ventas = $this->connection->prepare(
+            "SELECT COUNT(DISTINCT v.id) AS cantidad_ventas,
+                    COALESCE(SUM(vd.total), 0) AS total_con_impuestos,
+                    COALESCE(SUM(vd.impuesto_total), 0) AS impuestos,
+                    COALESCE(SUM(CASE WHEN vd.impuesto_total <= 0 THEN vd.total ELSE 0 END), 0) AS ventas_sin_impuesto,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario > 0 THEN vd.total - vd.impuesto_total ELSE 0 END), 0) AS neto_costo_historico,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario > 0 THEN vd.costo_unitario * vd.cantidad ELSE 0 END), 0) AS costo_historico,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario <= 0 AND {$costoProducto} > 0 THEN vd.total - vd.impuesto_total ELSE 0 END), 0) AS neto_costo_estimado,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario <= 0 AND {$costoProducto} > 0 THEN {$costoProducto} * vd.cantidad ELSE 0 END), 0) AS costo_estimado,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario <= 0 AND {$costoProducto} > 0 THEN 1 ELSE 0 END), 0) AS lineas_costo_estimado,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario <= 0 AND {$costoProducto} <= 0 THEN vd.total - vd.impuesto_total ELSE 0 END), 0) AS neto_sin_costo,
+                    COALESCE(SUM(CASE WHEN vd.costo_unitario <= 0 AND {$costoProducto} <= 0 THEN 1 ELSE 0 END), 0) AS lineas_sin_costo,
+                    COUNT(DISTINCT CASE WHEN vd.costo_unitario <= 0 AND {$costoProducto} <= 0 THEN vd.producto_id END) AS productos_sin_costo
+             FROM venta_detalles vd
+             INNER JOIN ventas v ON v.id = vd.venta_id AND v.empresa_id = vd.empresa_id
+             LEFT JOIN productos p ON p.id = vd.producto_id AND p.empresa_id = vd.empresa_id
+             WHERE {$this->salesWhere($sucursalId, 'v')}"
+        );
+        $ventas->execute($this->salesParams($empresaId, $sucursalId, $from, $to));
+        $resultado = $this->numericRow($ventas->fetch());
+
+        // Devoluciones del periodo (por fecha de la devolución), proporcionales al neto de la línea.
+        $sucursalDevolucion = $sucursalId !== null ? ' AND d.sucursal_id = :sucursal_id' : '';
+        $devoluciones = $this->connection->prepare(
+            "SELECT COALESCE(SUM(CASE WHEN vd.total > 0
+                        THEN dd.total_linea * (vd.total - vd.impuesto_total) / vd.total ELSE 0 END), 0) AS neto,
+                    COALESCE(SUM(dd.cantidad * CASE WHEN vd.costo_unitario > 0 THEN vd.costo_unitario ELSE {$costoProducto} END), 0) AS costo
+             FROM devoluciones d
+             INNER JOIN devolucion_detalles dd ON dd.devolucion_id = d.id AND dd.empresa_id = d.empresa_id
+             INNER JOIN venta_detalles vd ON vd.id = dd.venta_detalle_id AND vd.empresa_id = d.empresa_id
+             INNER JOIN ventas v ON v.id = d.venta_id AND v.empresa_id = d.empresa_id AND v.estado <> 'ANULADA'
+             LEFT JOIN productos p ON p.id = dd.producto_id AND p.empresa_id = d.empresa_id
+             WHERE d.empresa_id = :empresa_id
+               AND d.created_at >= :fecha_desde
+               AND d.created_at < DATE_ADD(:fecha_hasta, INTERVAL 1 DAY){$sucursalDevolucion}"
+        );
+        $devoluciones->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+        $dev = $this->numericRow($devoluciones->fetch());
+        $resultado['devoluciones_neto'] = $dev['neto'] ?? 0.0;
+        $resultado['devoluciones_costo'] = $dev['costo'] ?? 0.0;
+
+        // Mermas valorizadas a costo: el del movimiento o, si no quedó, el costo actual del producto.
+        $sucursalMerma = $sucursalId !== null ? ' AND sm.sucursal_id = :sucursal_id' : '';
+        $mermas = $this->connection->prepare(
+            "SELECT COALESCE(SUM(ABS(sm.cantidad) * CASE WHEN sm.costo_unitario > 0 THEN sm.costo_unitario ELSE {$costoProducto} END), 0) AS costo
+             FROM stock_movimientos sm
+             LEFT JOIN productos p ON p.id = sm.producto_id AND p.empresa_id = sm.empresa_id
+             WHERE sm.empresa_id = :empresa_id
+               AND sm.tipo_movimiento = 'MERMA'
+               AND sm.created_at >= :fecha_desde
+               AND sm.created_at < DATE_ADD(:fecha_hasta, INTERVAL 1 DAY){$sucursalMerma}"
+        );
+        $mermas->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+        $resultado['mermas_costo'] = $this->numericRow($mermas->fetch())['costo'] ?? 0.0;
+
+        return $resultado;
+    }
+
+    /** @return array<string, float> Fila de agregados con cada valor numérico como float. */
+    private function numericRow(mixed $row): array
+    {
+        $numeros = [];
+        foreach (is_array($row) ? $row : [] as $clave => $valor) {
+            $numeros[(string) $clave] = is_numeric($valor) ? (float) $valor : 0.0;
+        }
+
+        return $numeros;
+    }
+
+    /**
+     * Egresos registrados del periodo agrupados por motivo. Excluye los reembolsos en efectivo de
+     * devoluciones: esos ya restan como devolución, no son un gasto del negocio.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function gastosPeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): array
+    {
+        $sucursal = $sucursalId !== null ? ' AND e.sucursal_id = :sucursal_id' : '';
+        $statement = $this->connection->prepare(
+            "SELECT COALESCE(NULLIF(TRIM(c.nombre), ''), NULLIF(TRIM(e.motivo), ''), e.descripcion) AS concepto,
+                    COUNT(*) AS cantidad,
+                    COALESCE(SUM(e.monto), 0) AS total
+             FROM egresos e
+             LEFT JOIN egreso_categorias c ON c.id = e.categoria_id AND c.empresa_id = e.empresa_id
+             WHERE e.empresa_id = :empresa_id
+               AND e.estado = 'REGISTRADO'
+               AND e.fecha_egreso BETWEEN :fecha_desde AND :fecha_hasta{$sucursal}
+               AND NOT EXISTS (
+                   SELECT 1 FROM devoluciones d
+                   WHERE d.empresa_id = e.empresa_id AND d.egreso_id = e.id
+               )
+             GROUP BY concepto
+             ORDER BY total DESC"
+        );
+        $statement->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+
+        return $statement->fetchAll();
     }
 
     /** @return array<int, array<string, mixed>> */
@@ -416,7 +557,7 @@ final class ReporteRepository
         return (int) $statement->fetchColumn();
     }
 
-    private function closedDays(int $empresaId, ?int $sucursalId, string $from, string $to): int
+    public function closedDays(int $empresaId, ?int $sucursalId, string $from, string $to): int
     {
         $where = 'empresa_id = :empresa_id
             AND fecha_cierre >= :fecha_desde

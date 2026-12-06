@@ -75,6 +75,11 @@ final class ReporteController
         $this->respond(fn (): array => $this->service->analiticaAvanzada($_GET));
     }
 
+    public function utilidad(): void
+    {
+        $this->respond(fn (): array => $this->service->utilidadPeriodo($_GET));
+    }
+
     public function saludFinanciera(): void
     {
         $this->respond(function (): array {

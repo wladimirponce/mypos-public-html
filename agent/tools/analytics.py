@@ -46,3 +46,57 @@ async def capital_inmovilizado(empresa_id: int, dias: int = 90) -> str:
     lines = list(payload.get("mensajes") or [])
     lines.extend(f"- {p.get('nombre')}: ${int(p.get('valor') or 0):,.0f} inmovilizados." for p in (payload.get("stock_muerto") or [])[:5])
     return "\n".join(lines)
+
+
+@tool
+async def utilidad_periodo(
+    empresa_id: int,
+    mes: str = "",
+    fecha_desde: str = "",
+    fecha_hasta: str = "",
+    sucursal_id: int | None = None,
+) -> str:
+    """Utilidad del negocio: ventas netas, costo de lo vendido, utilidad bruta, mermas, gastos y utilidad neta.
+
+    Usa `mes` (YYYY-MM) para un mes completo, o `fecha_desde`/`fecha_hasta` (YYYY-MM-DD).
+    Sin fechas, informa el mes en curso.
+    """
+    params: dict = {}
+    if fecha_desde and fecha_hasta:
+        params = {"fecha_desde": fecha_desde, "fecha_hasta": fecha_hasta}
+    else:
+        if not mes:
+            from cl_time import today
+            mes = today().strftime("%Y-%m")
+        params = {"mes": mes}
+    if sucursal_id:
+        params["sucursal_id"] = sucursal_id
+
+    data = await web_get("/v1/reportes/utilidad", empresa_id, params)
+    payload = data.get("data") or {}
+    if not data.get("success"):
+        return data.get("message", "No fue posible calcular la utilidad.")
+
+    def clp(valor) -> str:
+        monto = int(valor or 0)
+        texto = f"${abs(monto):,.0f}".replace(",", ".")
+        return f"-{texto}" if monto < 0 else texto
+
+    lines = [f"Utilidad del {payload.get('fecha_desde')} al {payload.get('fecha_hasta')}:"]
+    lines.extend(payload.get("mensajes") or [])
+    lines.append(
+        f"- Ventas netas {clp(payload.get('ventas_netas'))} · costo {clp(payload.get('costo_vendido'))}"
+        f" · utilidad bruta {clp(payload.get('utilidad_bruta'))}"
+        + (f" ({payload['margen_bruto_pct']}%)" if payload.get("margen_bruto_pct") is not None else "")
+    )
+    lines.append(
+        f"- Mermas {clp(payload.get('mermas'))} · gastos {clp(payload.get('gastos'))}"
+        f" · utilidad neta {clp(payload.get('utilidad_neta'))}"
+    )
+    anterior = payload.get("periodo_anterior") or {}
+    if anterior:
+        lines.append(f"- Período anterior: utilidad neta {clp(anterior.get('utilidad_neta'))}.")
+    if payload.get("advertencia"):
+        lines.append(str(payload["advertencia"]))
+    lines.append("Detalle completo en Informes → Utilidad del mes.")
+    return "\n".join(lines)

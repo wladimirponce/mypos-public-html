@@ -26,7 +26,7 @@ _models = {}
 VALID_INTENTS = {
     "ventas", "top_productos", "stock_critico", "reposicion", "cajas",
     "cierres", "iva", "compras", "folios", "cliente", "producto",
-    "stock_producto", "exportar", "ayuda", "accion", "desconocido",
+    "stock_producto", "exportar", "ayuda", "accion", "desconocido", "utilidad",
 }
 
 _SYSTEM = """Eres un clasificador de intención para MyPOS, un punto de venta chileno.
@@ -44,6 +44,7 @@ intents posibles:
 - cajas: estado de las cajas (abiertas, cerradas, saldo).
 - cierres: cajas sin cierre diario / cierres pendientes.
 - iva: IVA, impuestos o lo que se paga al SII.
+- utilidad: cuánto se gana o ganó el negocio (utilidad, ganancia, margen total) en un período. Completa "periodo".
 - compras: órdenes de compra pendientes a proveedores.
 - folios: folios o CAF del SII disponibles.
 - cliente: buscar un cliente. "query"=nombre, RUT o email.

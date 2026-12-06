@@ -426,6 +426,172 @@ final class ReporteService
         ];
     }
 
+    /**
+     * Utilidad del periodo en lenguaje de dueño: ventas netas − costo de lo vendido = utilidad bruta;
+     * menos mermas y gastos = utilidad neta. Acepta `mes=YYYY-MM` o `fecha_desde`/`fecha_hasta`.
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, mixed>
+     */
+    public function utilidadPeriodo(array $filters): array
+    {
+        $mesTexto = is_string($filters['mes'] ?? null) ? $filters['mes'] : '';
+        if ($mesTexto !== '' && empty($filters['fecha_desde']) && empty($filters['fecha_hasta'])) {
+            $mes = DateTimeImmutable::createFromFormat('!Y-m', $mesTexto);
+            if (!$mes || $mes->format('Y-m') !== $mesTexto) {
+                throw new HttpException('mes invalido, use el formato YYYY-MM', 422);
+            }
+            $filters['fecha_desde'] = $mes->format('Y-m-01');
+            $filters['fecha_hasta'] = $mes->format('Y-m-t');
+        }
+        [$empresaId, $sucursalId, $from, $to] = $this->filters($filters);
+
+        $actual = self::calcularUtilidad(
+            $this->repository->utilidadPeriodo($empresaId, $sucursalId, $from, $to),
+            $this->repository->gastosPeriodo($empresaId, $sucursalId, $from, $to)
+        );
+
+        $start = new DateTimeImmutable($from);
+        $days = (int) $start->diff(new DateTimeImmutable($to))->days + 1;
+        $prevTo = $start->sub(new DateInterval('P1D'))->format('Y-m-d');
+        $prevFrom = $start->sub(new DateInterval("P{$days}D"))->format('Y-m-d');
+        // Un mes calendario se compara con el mes calendario anterior completo.
+        if ($from === $start->format('Y-m-01') && $to === $start->format('Y-m-t')) {
+            $prevFrom = $start->modify('first day of previous month')->format('Y-m-d');
+            $prevTo = $start->modify('last day of previous month')->format('Y-m-d');
+        }
+        $anterior = self::calcularUtilidad(
+            $this->repository->utilidadPeriodo($empresaId, $sucursalId, $prevFrom, $prevTo),
+            $this->repository->gastosPeriodo($empresaId, $sucursalId, $prevFrom, $prevTo)
+        );
+
+        $days = $this->daysInfo(
+            $this->repository->closedDays($empresaId, $sucursalId, $from, $to),
+            $this->repository->diasPendientesDeCierre($empresaId, $sucursalId, $from, $to, $this->today())
+        );
+        $advertencia = null;
+        if ($days['parcial']) {
+            $n = (int) $days['dias_parciales'];
+            $advertencia = $n === 1
+                ? 'Hay 1 día con ventas sin cerrar; la utilidad puede cambiar hasta cerrarlo.'
+                : "Hay {$n} días con ventas sin cerrar; la utilidad puede cambiar hasta cerrarlos.";
+        }
+
+        return [
+            'empresa_id' => $empresaId,
+            'sucursal_id' => $sucursalId,
+            'fecha_desde' => $from,
+            'fecha_hasta' => $to,
+        ] + $actual + [
+            'periodo_anterior' => [
+                'fecha_desde' => $prevFrom,
+                'fecha_hasta' => $prevTo,
+                'ventas_netas' => $anterior['ventas_netas'],
+                'utilidad_bruta' => $anterior['utilidad_bruta'],
+                'utilidad_neta' => $anterior['utilidad_neta'],
+            ],
+            'dias_parciales' => $days['dias_parciales'],
+            'parcial' => $days['parcial'],
+            'advertencia' => $advertencia,
+        ];
+    }
+
+    /**
+     * Cálculo puro de la utilidad a partir de los agregados del repositorio.
+     *
+     * @param array<string, float> $agg
+     * @param array<int, array<string, mixed>> $gastos
+     * @return array<string, mixed>
+     */
+    public static function calcularUtilidad(array $agg, array $gastos): array
+    {
+        $n = static fn (string $key): float => (float) ($agg[$key] ?? 0);
+
+        $totalConImpuestos = (int) round($n('total_con_impuestos'));
+        $impuestos = (int) round($n('impuestos'));
+        $devolucionesNeto = (int) round($n('devoluciones_neto'));
+        $devolucionesCosto = (int) round($n('devoluciones_costo'));
+        $netoSinCosto = (int) round($n('neto_sin_costo'));
+
+        $ventasNetas = $totalConImpuestos - $impuestos - $devolucionesNeto;
+        // Base de la utilidad bruta: solo lo vendido con costo conocido (histórico o estimado).
+        $ventasConCosto = (int) round($n('neto_costo_historico') + $n('neto_costo_estimado')) - $devolucionesNeto;
+        $costoVendido = (int) round($n('costo_historico') + $n('costo_estimado')) - $devolucionesCosto;
+        $utilidadBruta = $ventasConCosto - $costoVendido;
+
+        $mermas = (int) round($n('mermas_costo'));
+        $entero = static fn (mixed $valor): int => is_numeric($valor) ? (int) round((float) $valor) : 0;
+        $gastosDetalle = array_map(static fn (array $g): array => [
+            'concepto' => is_string($g['concepto'] ?? null) && $g['concepto'] !== '' ? $g['concepto'] : 'Sin detalle',
+            'cantidad' => $entero($g['cantidad'] ?? 0),
+            'total' => $entero($g['total'] ?? 0),
+        ], $gastos);
+        $totalGastos = array_sum(array_column($gastosDetalle, 'total'));
+        $utilidadNeta = $utilidadBruta - $mermas - $totalGastos;
+
+        $pct = static fn (int $parte, int $base): ?float => $base > 0 ? round($parte / $base * 100, 1) : null;
+        $fmt = static fn (int $monto): string => ($monto < 0 ? '-$' : '$') . number_format(abs($monto), 0, ',', '.');
+
+        $mensajes = [];
+        if ($ventasNetas <= 0 && $totalGastos === 0) {
+            $mensajes[] = 'No hay ventas registradas en este período.';
+        } else {
+            $mensajes[] = sprintf(
+                'Vendiste %s netos (sin impuestos). Lo que costó esa mercadería fue %s, así que ganaste %s antes de gastos.',
+                $fmt($ventasNetas), $fmt($costoVendido), $fmt($utilidadBruta)
+            );
+            $mensajes[] = $utilidadNeta >= 0
+                ? sprintf('Después de mermas (%s) y gastos (%s) te quedan %s de utilidad.', $fmt($mermas), $fmt($totalGastos), $fmt($utilidadNeta))
+                : sprintf('Después de mermas (%s) y gastos (%s) el período queda en pérdida: %s.', $fmt($mermas), $fmt($totalGastos), $fmt($utilidadNeta));
+        }
+        $ventasSinImpuesto = (int) round($n('ventas_sin_impuesto'));
+        if ($totalConImpuestos > 0 && $ventasSinImpuesto / $totalConImpuestos >= 0.5) {
+            $mensajes[] = sprintf(
+                '%s de tus ventas se registraron sin IVA. Si esos productos no son exentos, asígnales el IVA: hoy esa parte se cuenta como ganancia.',
+                $fmt($ventasSinImpuesto)
+            );
+        }
+        $lineasSinCosto = (int) $n('lineas_sin_costo');
+        if ($lineasSinCosto > 0) {
+            $mensajes[] = sprintf(
+                '%s en ventas no tienen precio de compra (%d producto(s)) y no entran en la utilidad. Carga su costo para verla completa.',
+                $fmt($netoSinCosto), (int) $n('productos_sin_costo')
+            );
+        }
+        if ((int) $n('lineas_costo_estimado') > 0) {
+            $mensajes[] = sprintf(
+                '%s en ventas se hicieron antes de cargar el costo; se calcularon con el costo actual del producto.',
+                $fmt((int) round($n('neto_costo_estimado')))
+            );
+        }
+
+        return [
+            'cantidad_ventas' => (int) $n('cantidad_ventas'),
+            'total_con_impuestos' => $totalConImpuestos,
+            'impuestos' => $impuestos,
+            'devoluciones_neto' => $devolucionesNeto,
+            'ventas_netas' => $ventasNetas,
+            'ventas_con_costo' => $ventasConCosto,
+            'costo_vendido' => $costoVendido,
+            'utilidad_bruta' => $utilidadBruta,
+            'margen_bruto_pct' => $pct($utilidadBruta, $ventasConCosto),
+            'mermas' => $mermas,
+            'gastos' => $totalGastos,
+            'gastos_detalle' => $gastosDetalle,
+            'utilidad_neta' => $utilidadNeta,
+            'margen_neto_pct' => $pct($utilidadNeta, $ventasConCosto),
+            'calidad_costos' => [
+                'ventas_sin_impuesto' => $ventasSinImpuesto,
+                'ventas_sin_costo' => $netoSinCosto,
+                'lineas_sin_costo' => $lineasSinCosto,
+                'productos_sin_costo' => (int) $n('productos_sin_costo'),
+                'ventas_costo_estimado' => (int) round($n('neto_costo_estimado')),
+                'lineas_costo_estimado' => (int) $n('lineas_costo_estimado'),
+            ],
+            'mensajes' => $mensajes,
+        ];
+    }
+
     private function comparativoPeriodoAnterior(int $empresaId, ?int $sucursalId, string $from, string $to): array
     {
         $start = new DateTimeImmutable($from);

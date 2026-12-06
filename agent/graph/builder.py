@@ -56,6 +56,7 @@ FINANZAS
 - calidad_datos          → preparación para recomendaciones confiables
 - analitica_negocio      → rotación, margen, sucursales y proveedores
 - capital_inmovilizado   → inventario sin movimiento y dinero inmovilizado
+- utilidad_periodo       → cuánto se ganó: utilidad bruta y neta del mes o rango
 
 SII
 - estado_folios_sii      → folios disponibles por tipo de DTE y alertas de CAF

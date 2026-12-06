@@ -79,6 +79,11 @@ ROUTER_CASES = [
     # Finanzas / SII
     ("iva del mes", "iva", None, None),
     ("cuanto pago al sii", "iva", None, None),
+    # Utilidad del negocio (pedido real 2026-12-06: "la utilidad del mes completo")
+    ("cuanto estoy ganando", "utilidad", None, ""),
+    ("cual fue la utilidad del mes pasado", "utilidad", None, "mes_anterior"),
+    ("cuanto gane este mes", "utilidad", None, "mes"),
+    ("ganancia de la semana", "utilidad", None, "semana"),
     ("cuantos folios quedan", "folios", None, None),
     ("folios disponibles de boletas", "folios", None, None),
     # Compras
