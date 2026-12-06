@@ -8,8 +8,27 @@ use PDO;
 
 final class CompraRepository
 {
+    private ?bool $fleteDisponible = null;
+
     public function __construct(private readonly PDO $connection)
     {
+    }
+
+    /** Migración 102_compras_flete aplicada (columnas de flete en compras y compra_detalles). */
+    public function fleteDisponible(): bool
+    {
+        if ($this->fleteDisponible === null) {
+            $statement = $this->connection->prepare(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE()
+                   AND ((TABLE_NAME = 'compras' AND COLUMN_NAME = 'flete_monto')
+                     OR (TABLE_NAME = 'compra_detalles' AND COLUMN_NAME = 'costo_real_unitario'))"
+            );
+            $statement->execute();
+            $this->fleteDisponible = (int) $statement->fetchColumn() === 2;
+        }
+
+        return $this->fleteDisponible;
     }
 
     public function connection(): PDO
@@ -53,13 +72,19 @@ final class CompraRepository
 
     public function insertPurchase(array $data): int
     {
+        $flete = $this->fleteDisponible();
+        if (!$flete) {
+            unset($data['flete_monto'], $data['flete_criterio']);
+        }
         $statement = $this->connection->prepare(
             'INSERT INTO compras (
                 empresa_id, sucursal_id, proveedor_id, usuario_id, tipo_documento, folio,
-                fecha_documento, fecha_ingreso, estado, subtotal, impuesto_total, total, observacion
+                fecha_documento, fecha_ingreso, estado, subtotal, impuesto_total, total, observacion'
+                . ($flete ? ', flete_monto, flete_criterio' : '') . '
              ) VALUES (
                 :empresa_id, :sucursal_id, :proveedor_id, :usuario_id, :tipo_documento, :folio,
-                :fecha_documento, :fecha_ingreso, :estado, :subtotal, :impuesto_total, :total, :observacion
+                :fecha_documento, :fecha_ingreso, :estado, :subtotal, :impuesto_total, :total, :observacion'
+                . ($flete ? ', :flete_monto, :flete_criterio' : '') . '
              )'
         );
         $statement->execute($data);
@@ -69,15 +94,21 @@ final class CompraRepository
 
     public function insertDetail(array $data): int
     {
+        $flete = $this->fleteDisponible();
+        if (!$flete) {
+            unset($data['flete_asignado'], $data['costo_real_unitario']);
+        }
         $statement = $this->connection->prepare(
             'INSERT INTO compra_detalles (
                 empresa_id, compra_id, producto_id, linea, codigo_producto, codigo_barra_usado,
                 nombre_producto, cantidad, costo_unitario, neto, iva, impuesto_total, total,
-                numero_lote, fecha_vencimiento, fecha_fabricacion
+                numero_lote, fecha_vencimiento, fecha_fabricacion'
+                . ($flete ? ', flete_asignado, costo_real_unitario' : '') . '
              ) VALUES (
                 :empresa_id, :compra_id, :producto_id, :linea, :codigo_producto, :codigo_barra_usado,
                 :nombre_producto, :cantidad, :costo_unitario, :neto, :iva, :impuesto_total, :total,
-                :numero_lote, :fecha_vencimiento, :fecha_fabricacion
+                :numero_lote, :fecha_vencimiento, :fecha_fabricacion'
+                . ($flete ? ', :flete_asignado, :costo_real_unitario' : '') . '
              )'
         );
         $statement->execute($data);
@@ -89,7 +120,8 @@ final class CompraRepository
     {
         $statement = $this->connection->prepare(
             'SELECT id, empresa_id, sucursal_id, proveedor_id, usuario_id, tipo_documento, folio,
-                    fecha_documento, fecha_ingreso, estado, subtotal, impuesto_total, total, observacion, deleted_at
+                    fecha_documento, fecha_ingreso, estado, subtotal, impuesto_total, total, observacion, deleted_at, '
+                    . $this->columnasFleteCompra('') . '
              FROM compras
              WHERE id = :id AND empresa_id = :empresa_id
              LIMIT 1
@@ -108,7 +140,8 @@ final class CompraRepository
                     c.proveedor_id, p.razon_social AS proveedor_razon_social,
                     c.usuario_id, u.nombre AS usuario_nombre, c.tipo_documento, c.folio,
                     c.fecha_documento, c.fecha_ingreso, c.estado, c.subtotal,
-                    c.impuesto_total, c.total, c.observacion, c.created_at
+                    c.impuesto_total, c.total, c.observacion, c.created_at, '
+                    . $this->columnasFleteCompra('c.') . '
              FROM compras c
              INNER JOIN sucursales s ON s.id = c.sucursal_id
              INNER JOIN usuarios u ON u.id = c.usuario_id
@@ -128,7 +161,10 @@ final class CompraRepository
             'SELECT id, empresa_id, compra_id, producto_id, linea, codigo_producto,
                     codigo_barra_usado, nombre_producto, cantidad, costo_unitario,
                     neto, iva, impuesto_total, total,
-                    numero_lote, fecha_vencimiento, fecha_fabricacion
+                    numero_lote, fecha_vencimiento, fecha_fabricacion, '
+                    . ($this->fleteDisponible()
+                        ? 'flete_asignado, CASE WHEN costo_real_unitario > 0 THEN costo_real_unitario ELSE costo_unitario END AS costo_real_unitario'
+                        : '0 AS flete_asignado, costo_unitario AS costo_real_unitario') . '
              FROM compra_detalles
              WHERE empresa_id = :empresa_id AND compra_id = :compra_id
              ORDER BY linea'
@@ -238,5 +274,12 @@ final class CompraRepository
              WHERE id = :id AND empresa_id = :empresa_id AND deleted_at IS NULL'
         );
         $statement->execute(['id' => $id, 'empresa_id' => $empresaId]);
+    }
+
+    private function columnasFleteCompra(string $alias): string
+    {
+        return $this->fleteDisponible()
+            ? "{$alias}flete_monto, {$alias}flete_criterio"
+            : "0 AS flete_monto, 'VALOR' AS flete_criterio";
     }
 }

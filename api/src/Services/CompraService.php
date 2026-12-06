@@ -20,6 +20,7 @@ final class CompraService
     private const TIPOS = ['FACTURA_COMPRA', 'GUIA_DESPACHO_COMPRA', 'BOLETA_COMPRA'];
     private const ESTADOS = ['BORRADOR', 'CONFIRMADA', 'ANULADA'];
     private const TASA_IVA = 0.19;
+    private const CRITERIOS_FLETE = ['VALOR', 'CANTIDAD'];
 
     private CompraRepository $repository;
 
@@ -37,6 +38,8 @@ final class CompraService
             $this->prepareItems($empresaId, $payload['items'] ?? []),
             strtoupper((string) ($payload['tipo_documento'] ?? '')),
         );
+        [$flete, $criterioFlete] = $this->fleteDesdePayload($payload);
+        $items = self::prorratearFlete($items, $flete, $criterioFlete);
 
         $this->validateHeader($empresaId, $sucursalId, $payload, $estado);
         $totals = $this->totals($items);
@@ -58,15 +61,20 @@ final class CompraService
                 'impuesto_total' => $totals['iva'],
                 'total' => $totals['total'],
                 'observacion' => $payload['observacion'] ?? null,
+                'flete_monto' => $flete,
+                'flete_criterio' => $criterioFlete,
             ]);
 
             foreach ($items as $index => $item) {
                 $this->repository->insertDetail($this->detailPayload($empresaId, $purchaseId, $index + 1, $item));
             }
 
+            $propuestas = [];
             if ($estado === 'CONFIRMADA') {
                 $this->sumarStock($purchaseId, $empresaId, $sucursalId, $userId, $items, $connection);
                 $this->registrarPreciosObservados($purchaseId, $empresaId, $payload['proveedor_id'] ?? null, $items, $connection);
+                // Igual que al confirmar un borrador: el costo del producto pasa a ser el costo real.
+                $propuestas = $this->calcularPropuestasMargen($empresaId, $items, $connection);
             }
 
             AuditoriaService::registrarEvento([
@@ -85,12 +93,14 @@ final class CompraService
                     'total' => $totals['total'],
                     'items' => count($items),
                     'stock_movido' => $estado === 'CONFIRMADA',
+                    'flete_monto' => $flete,
+                    'flete_criterio' => $criterioFlete,
                 ],
             ], $connection);
 
             $connection->commit();
 
-            return ['compra_id' => $purchaseId, 'estado' => $estado, 'total' => $totals['total']];
+            return ['compra_id' => $purchaseId, 'estado' => $estado, 'total' => $totals['total'], 'flete_monto' => $flete, 'propuestas_precio' => $propuestas];
         } catch (Throwable $exception) {
             if ($connection->inTransaction()) {
                 $connection->rollBack();
@@ -390,7 +400,7 @@ final class CompraService
                     'fecha_vencimiento' => $fechaVenc,
                     'fecha_fabricacion' => $item['fecha_fabricacion'] ?? null,
                     'cantidad'          => $item['cantidad'],
-                    'costo_unitario'    => (int) $item['costo_unitario'],
+                    'costo_unitario'    => self::costoReal($item),
                     'compra_id'         => $purchaseId,
                     'referencia_tipo'   => 'COMPRA',
                     'referencia_id'     => $purchaseId,
@@ -406,7 +416,7 @@ final class CompraService
                     'referencia_tipo' => 'COMPRA',
                     'referencia_id' => $purchaseId,
                     'cantidad' => $item['cantidad'],
-                    'costo_unitario' => (int) $item['costo_unitario'],
+                    'costo_unitario' => self::costoReal($item),
                     'observacion' => 'Compra #' . $purchaseId,
                 ], $connection);
             }
@@ -461,7 +471,7 @@ final class CompraService
 
         foreach ($details as $item) {
             $productoId = (int) ($item['producto_id'] ?? 0);
-            $costoNuevo = (int) ($item['costo_unitario'] ?? 0);
+            $costoNuevo = self::costoReal($item);
 
             if ($productoId <= 0 || $costoNuevo <= 0) {
                 continue;
@@ -536,7 +546,98 @@ final class CompraService
             'numero_lote' => $item['numero_lote'] ?? null,
             'fecha_vencimiento' => $item['fecha_vencimiento'] ?? null,
             'fecha_fabricacion' => $item['fecha_fabricacion'] ?? null,
+            'flete_asignado' => (int) ($item['flete_asignado'] ?? 0),
+            'costo_real_unitario' => self::costoReal($item),
         ];
+    }
+
+    /**
+     * Reparte el flete de la compra entre sus líneas y calcula el costo real por unidad.
+     *
+     * VALOR reparte en proporción al neto de cada línea (lo usual: el producto caro carga
+     * más flete); CANTIDAD, en proporción a las unidades. Si no hay base para repartir por
+     * valor (todo a costo 0), se reparte por cantidad. El redondeo va a la última línea con
+     * base, para que la suma asignada sea exactamente el flete. La factura no cambia.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    public static function prorratearFlete(array $items, int $flete, string $criterio): array
+    {
+        $base = static function (array $item, string $criterio): float {
+            $valor = $criterio === 'CANTIDAD' ? ($item['cantidad'] ?? 0) : ($item['neto'] ?? 0);
+            return is_numeric($valor) ? max(0.0, (float) $valor) : 0.0;
+        };
+        if ($criterio === 'VALOR' && array_sum(array_map(static fn (array $i): float => $base($i, 'VALOR'), $items)) <= 0) {
+            $criterio = 'CANTIDAD';
+        }
+        $bases = array_map(static fn (array $i): float => $base($i, $criterio), $items);
+        $totalBase = array_sum($bases);
+
+        $ultimaConBase = null;
+        foreach ($bases as $indice => $valor) {
+            if ($valor > 0) {
+                $ultimaConBase = $indice;
+            }
+        }
+
+        $asignado = 0;
+        foreach ($items as $indice => $item) {
+            $parte = 0;
+            if ($flete > 0 && $totalBase > 0 && $bases[$indice] > 0) {
+                $parte = $indice === $ultimaConBase
+                    ? $flete - $asignado
+                    : (int) round($flete * $bases[$indice] / $totalBase);
+            }
+            $asignado += $parte;
+            $cantidad = is_numeric($item['cantidad'] ?? null) ? (float) $item['cantidad'] : 0.0;
+            $costo = is_numeric($item['costo_unitario'] ?? null) ? (int) $item['costo_unitario'] : 0;
+            $items[$indice]['flete_asignado'] = $parte;
+            $items[$indice]['costo_real_unitario'] = $cantidad > 0
+                ? (int) round($costo + $parte / $cantidad)
+                : $costo;
+        }
+
+        return $items;
+    }
+
+    /**
+     * Costo por unidad que entra al inventario: el de la factura más su parte del flete.
+     *
+     * @param array<string, mixed> $item
+     */
+    private static function costoReal(array $item): int
+    {
+        $real = is_numeric($item['costo_real_unitario'] ?? null) ? (int) $item['costo_real_unitario'] : 0;
+        if ($real > 0) {
+            return $real;
+        }
+
+        return is_numeric($item['costo_unitario'] ?? null) ? (int) $item['costo_unitario'] : 0;
+    }
+
+    /**
+     * Flete neto en pesos y criterio de reparto desde el payload. Sin la migración 102 se
+     * acepta flete 0 (compras de siempre) y se rechaza un flete mayor, en vez de perderlo.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{0: int, 1: string}
+     */
+    private function fleteDesdePayload(array $payload): array
+    {
+        $flete = 0;
+        if (isset($payload['flete_monto']) && $payload['flete_monto'] !== '' && $payload['flete_monto'] !== null) {
+            $flete = $this->nonNegativeInt($payload, 'flete_monto');
+        }
+        $criterio = strtoupper(is_string($payload['flete_criterio'] ?? null) ? $payload['flete_criterio'] : 'VALOR');
+        if (!in_array($criterio, self::CRITERIOS_FLETE, true)) {
+            throw new HttpException('Criterio de flete inválido: use VALOR o CANTIDAD', 422);
+        }
+        if ($flete > 0 && !$this->repository->fleteDisponible()) {
+            throw new HttpException('Para registrar flete en la compra falta aplicar la migración 102_compras_flete.', 503);
+        }
+
+        return [$flete, $criterio];
     }
 
     private function totals(array $items): array
