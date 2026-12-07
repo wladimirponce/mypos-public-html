@@ -685,6 +685,30 @@ final class ReporteRepository
         ];
     }
 
+    /**
+     * Compras confirmadas sin respaldo tributario del período (por fecha del documento o,
+     * si falta, de registro).
+     *
+     * @return array{cantidad:int, total:int}
+     */
+    public function comprasSinRespaldoPeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): array
+    {
+        $sucursal = $sucursalId !== null ? ' AND c.sucursal_id = :sucursal_id' : '';
+        $statement = $this->connection->prepare(
+            "SELECT COUNT(*) AS cantidad, COALESCE(SUM(c.total), 0) AS total
+             FROM compras c
+             WHERE c.empresa_id = :empresa_id
+               AND c.estado = 'CONFIRMADA'
+               AND c.tipo_documento = 'SIN_RESPALDO'
+               AND COALESCE(c.fecha_documento, DATE(c.created_at)) BETWEEN :fecha_desde AND :fecha_hasta{$sucursal}"
+        );
+        $statement->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+        $row = $statement->fetch();
+        $valor = static fn (string $campo): int => is_array($row) && is_numeric($row[$campo] ?? null) ? (int) $row[$campo] : 0;
+
+        return ['cantidad' => $valor('cantidad'), 'total' => $valor('total')];
+    }
+
     /** Saldo por cobrar de las ventas fiadas (a crédito) hechas en el período. */
     public function fiadoPendientePeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): int
     {

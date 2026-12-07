@@ -17,7 +17,9 @@ use Throwable;
 
 final class CompraService
 {
-    private const TIPOS = ['FACTURA_COMPRA', 'GUIA_DESPACHO_COMPRA', 'BOLETA_COMPRA'];
+    /** Compra sin factura ni boleta (feria, mayorista sin documento, particular). */
+    public const TIPO_SIN_RESPALDO = 'SIN_RESPALDO';
+    private const TIPOS = ['FACTURA_COMPRA', 'GUIA_DESPACHO_COMPRA', 'BOLETA_COMPRA', self::TIPO_SIN_RESPALDO];
     private const ESTADOS = ['BORRADOR', 'CONFIRMADA', 'ANULADA'];
     private const TASA_IVA = 0.19;
     private const CRITERIOS_FLETE = ['VALOR', 'CANTIDAD'];
@@ -343,11 +345,23 @@ final class CompraService
      * factura que la ampara) y en la boleta el IVA no se recupera. Si quien
      * llama ya indica el IVA o el total de alguna línea, se respetan sus montos.
      *
+     * SIN_RESPALDO nunca lleva IVA, aunque venga indicado: sin documento no hay
+     * crédito fiscal y el costo es lo que se pagó.
+     *
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
      */
     public static function aplicarIva(array $items, string $tipoDocumento): array
     {
+        if ($tipoDocumento === self::TIPO_SIN_RESPALDO) {
+            foreach ($items as $indice => $item) {
+                $neto = is_numeric($item['neto'] ?? null) ? (int) $item['neto'] : 0;
+                $items[$indice]['iva'] = 0;
+                $items[$indice]['total'] = $neto;
+            }
+
+            return $items;
+        }
         $explicitos = array_filter($items, static fn (array $item): bool => !empty($item['monto_explicito']));
         if ($tipoDocumento !== 'FACTURA_COMPRA' || $explicitos !== [] || $items === []) {
             return $items;

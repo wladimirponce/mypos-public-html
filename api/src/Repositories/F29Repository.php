@@ -79,7 +79,8 @@ final class F29Repository
              WHERE c.empresa_id = :empresa_id
                AND c.fecha_documento >= :fecha_desde
                AND c.fecha_documento <= :fecha_hasta
-               AND c.estado = 'CONFIRMADA'"
+               AND c.estado = 'CONFIRMADA'
+               AND c.tipo_documento <> 'SIN_RESPALDO'"
         );
         $statement->execute(['empresa_id' => $empresaId, 'fecha_desde' => $from, 'fecha_hasta' => $to]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);

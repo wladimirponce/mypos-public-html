@@ -1,1 +1,0 @@
-import{F as e,S as t}from"./index-Cfkj2hYY.js";function n(n){return e(t,n)}export{n as t};

@@ -16,6 +16,8 @@ final class ReporteService
     /** Margen bajo el cual un producto "casi no deja ganancia". */
     public const MARGEN_BAJO_PCT = 10.0;
 
+    private const TASA_IVA = 0.19;
+
     private ReporteRepository $repository;
 
     public function __construct(?ReporteRepository $repository = null)
@@ -471,6 +473,13 @@ final class ReporteService
                 : "Hay {$n} días con ventas sin cerrar; la utilidad puede cambiar hasta cerrarlos.";
         }
 
+        $sinRespaldo = $this->repository->comprasSinRespaldoPeriodo($empresaId, $sucursalId, $from, $to);
+        $actual['compras_sin_respaldo'] = $sinRespaldo + ['iva_no_recuperado' => self::ivaIncluido($sinRespaldo['total'])];
+        $mensajeSinRespaldo = self::mensajeComprasSinRespaldo($sinRespaldo['cantidad'], $sinRespaldo['total']);
+        if ($mensajeSinRespaldo !== null && is_array($actual['mensajes'])) {
+            $actual['mensajes'][] = $mensajeSinRespaldo;
+        }
+
         return [
             'empresa_id' => $empresaId,
             'sucursal_id' => $sucursalId,
@@ -488,6 +497,26 @@ final class ReporteService
             'parcial' => $days['parcial'],
             'advertencia' => $advertencia,
         ];
+    }
+
+    /** IVA contenido en un monto que lo incluye: lo que se habría recuperado con factura. */
+    public static function ivaIncluido(int $total): int
+    {
+        return $total > 0 ? (int) round($total - $total / (1 + self::TASA_IVA)) : 0;
+    }
+
+    /** Aviso de compras sin factura: cuentan en el costo pero no rebajan IVA. */
+    public static function mensajeComprasSinRespaldo(int $cantidad, int $total): ?string
+    {
+        if ($cantidad <= 0 || $total <= 0) {
+            return null;
+        }
+        $fmt = static fn (int $monto): string => '$' . number_format($monto, 0, ',', '.');
+
+        return sprintf(
+            'Compraste %s sin factura (%d compra(s)). Cuentan en tu costo, pero no rebajan IVA: con factura podrías haber recuperado hasta %s.',
+            $fmt($total), $cantidad, $fmt(self::ivaIncluido($total))
+        );
     }
 
     /**

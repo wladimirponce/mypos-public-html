@@ -183,9 +183,11 @@ final class LibroRepository
 
     private function purchaseWhere(int $empresaId, ?int $sucursalId, string $from, string $to, array $filters): array
     {
+        // Las compras sin respaldo tributario no van al Libro de Compras ni dan crédito fiscal.
         $where = "c.empresa_id = :empresa_id
             AND c.fecha_documento >= :fecha_desde
-            AND c.fecha_documento <= :fecha_hasta";
+            AND c.fecha_documento <= :fecha_hasta
+            AND c.tipo_documento <> 'SIN_RESPALDO'";
         $params = ['empresa_id' => $empresaId, 'fecha_desde' => $from, 'fecha_hasta' => $to];
 
         if ($sucursalId !== null) {
