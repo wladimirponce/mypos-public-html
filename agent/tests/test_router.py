@@ -95,6 +95,14 @@ ROUTER_CASES = [
     ("cuanto me puedo pagar de sueldo", "retiro", None, ""),
     ("cuanto de la ganancia puedo sacar", "retiro", None, ""),
     ("cuanto pude retirar el mes pasado", "retiro", None, "mes_anterior"),
+    # Qué proveedor vende más barato
+    ("que proveedor tiene mejores precios", "precios_proveedores", "", None),
+    ("quien me vende mas barato el cafe", "precios_proveedores", "cafe", None),
+    ("¿Quién me vende más barato el café?", "precios_proveedores", "café", None),
+    ("donde me conviene comprar el azucar", "precios_proveedores", "azucar", None),
+    ("cual es el mejor precio del aceite entre mis proveedores", "precios_proveedores", "aceite", None),
+    ("compara precios de proveedores", "precios_proveedores", "", None),
+    ("que proveedor es mas barato", "precios_proveedores", "", None),
     ("cuantos folios quedan", "folios", None, None),
     ("folios disponibles de boletas", "folios", None, None),
     # Compras

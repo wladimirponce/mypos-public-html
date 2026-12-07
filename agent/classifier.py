@@ -27,7 +27,7 @@ VALID_INTENTS = {
     "ventas", "top_productos", "stock_critico", "reposicion", "cajas",
     "cierres", "iva", "compras", "folios", "cliente", "producto",
     "stock_producto", "exportar", "ayuda", "accion", "desconocido", "utilidad",
-    "rentabilidad_productos", "retiro",
+    "rentabilidad_productos", "retiro", "precios_proveedores",
 }
 
 _SYSTEM = """Eres un clasificador de intención para MyPOS, un punto de venta chileno.
@@ -48,6 +48,7 @@ intents posibles:
 - utilidad: cuánto se gana o ganó el negocio (utilidad, ganancia, margen total) en un período. Completa "periodo".
 - rentabilidad_productos: qué productos dejan MÁS GANANCIA o margen, o cuáles se venden bajo costo / dejan poca ganancia. Completa "periodo".
 - retiro: cuánta plata puede RETIRAR o sacar el dueño para sí (sueldo, ganancia para llevarse) sin descapitalizar el negocio. Completa "periodo".
+- precios_proveedores: qué PROVEEDOR vende más barato o tiene mejores precios de compra. "query"=el producto si lo nombra, si no vacío.
 - compras: órdenes de compra pendientes a proveedores.
 - folios: folios o CAF del SII disponibles.
 - cliente: buscar un cliente. "query"=nombre, RUT o email.

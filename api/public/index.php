@@ -482,6 +482,7 @@ $router->get('/api/v1/rrhh/descuentos-credito', protectedRoute([$rrhhController,
 $proveedorController = new ProveedorController();
 $router->get('/api/v1/proveedores', protectedRoute([$proveedorController, 'index'], 'proveedores.ver'));
 $router->post('/api/v1/proveedores', protectedRoute([$proveedorController, 'store'], 'proveedores.crear'));
+$router->get('/api/v1/proveedores/comparacion-precios', protectedRoute([$proveedorController, 'priceComparison'], 'proveedores.ver'));
 $router->get('/api/v1/proveedores/{id}/productos', protectedRoute([$proveedorController, 'providerProducts'], 'proveedores.ver'));
 $router->get('/api/v1/proveedores/{id}/precios', protectedRoute([$proveedorController, 'providerPrices'], 'proveedores.ver'));
 $router->post('/api/v1/proveedores/{id}/listas-precios/importaciones', protectedRoute([$proveedorController, 'storePriceListImport'], 'proveedores.editar'));

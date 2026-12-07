@@ -50,6 +50,7 @@ OPERACIÓN DIARIA
 COMPRAS Y REPOSICIÓN
 - compras_pendientes     → órdenes de compra en estado pendiente o borrador
 - sugerencias_reposicion → qué productos reponer según historial de consumo
+- mejores_precios_proveedores → qué proveedor vende más barato (por producto o en general)
 
 FINANZAS
 - resumen_iva            → IVA débito / crédito / a pagar del mes

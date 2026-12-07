@@ -330,6 +330,55 @@ final class ProveedorRepository
         return $statement->fetchAll();
     }
 
+    /**
+     * Último precio vigente de cada proveedor activo para cada producto activo.
+     * `buscar` filtra por nombre, código o código de barra del producto.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function ultimosPreciosPorProveedor(int $empresaId, string $buscar = ''): array
+    {
+        $filtro = '';
+        $params = ['empresa_id' => $empresaId];
+        if ($buscar !== '') {
+            $filtro = ' AND (prod.nombre LIKE :buscar OR prod.codigo LIKE :buscar_codigo
+                        OR EXISTS (SELECT 1 FROM productos_codigos_barra pcb
+                                   WHERE pcb.empresa_id = prod.empresa_id AND pcb.producto_id = prod.id AND pcb.codigo_barra = :buscar_barra))';
+            $params['buscar'] = '%' . $buscar . '%';
+            $params['buscar_codigo'] = $buscar . '%';
+            $params['buscar_barra'] = $buscar;
+        }
+
+        $statement = $this->connection->prepare(
+            'SELECT producto_id, producto_nombre, producto_codigo, proveedor_id, proveedor_nombre,
+                    precio_compra, factor_conversion, origen, fecha_precio
+             FROM (
+                SELECT pp.producto_id, prod.nombre AS producto_nombre, prod.codigo AS producto_codigo,
+                       pp.proveedor_id, prov.nombre AS proveedor_nombre,
+                       pp.precio_compra, pp.factor_conversion, pp.origen, pp.fecha_precio,
+                       ROW_NUMBER() OVER (PARTITION BY pp.producto_id, pp.proveedor_id
+                                          ORDER BY pp.fecha_precio DESC, pp.id DESC) AS rn
+                FROM proveedor_precios pp
+                INNER JOIN productos prod
+                        ON prod.id = pp.producto_id AND prod.empresa_id = pp.empresa_id AND prod.activo = 1
+                INNER JOIN proveedores prov
+                        ON prov.id = pp.proveedor_id AND prov.empresa_id = pp.empresa_id
+                       AND prov.activo = 1 AND prov.deleted_at IS NULL
+                WHERE pp.empresa_id = :empresa_id
+                  AND pp.activo = 1
+                  AND pp.precio_compra > 0
+                  AND (pp.vigente_desde IS NULL OR pp.vigente_desde <= CURRENT_DATE)
+                  AND (pp.vigente_hasta IS NULL OR pp.vigente_hasta >= CURRENT_DATE)' . $filtro . '
+             ) ultimos
+             WHERE rn = 1
+             ORDER BY producto_nombre, producto_id, proveedor_id
+             LIMIT 5000'
+        );
+        $statement->execute($params);
+
+        return $statement->fetchAll();
+    }
+
     public function listProviderPrices(int $empresaId, int $proveedorId): array
     {
         $statement = $this->connection->prepare(

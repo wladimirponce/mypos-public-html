@@ -234,6 +234,131 @@ final class ProveedorService
         return ['precios' => $this->repository->listProviderPrices($empresaId, $proveedorId)];
     }
 
+    /**
+     * Qué proveedor vende más barato cada producto, con el último precio de cada uno.
+     *
+     * @param array<string, mixed> $filters empresa_id, buscar (producto) y limite
+     * @return array<string, mixed>
+     */
+    public function comparacionPrecios(array $filters): array
+    {
+        $empresaId = $this->positiveInt($filters, 'empresa_id');
+        $buscar = is_string($filters['buscar'] ?? null) ? trim($filters['buscar']) : '';
+        $limite = max(1, min(200, self::entero($filters['limite'] ?? 20)));
+
+        $repository = $this->repository ?? new ProveedorRepository(Database::connection());
+        $resultado = self::compararPrecios($repository->ultimosPreciosPorProveedor($empresaId, mb_substr($buscar, 0, 80)), $limite);
+        if ($buscar !== '' && $resultado['total_comparados'] === 0 && $resultado['total_un_proveedor'] === 0) {
+            $resultado['mensajes'] = ["No encontre precios de proveedores para \"{$buscar}\"."];
+        }
+
+        return $resultado + ['buscar' => $buscar];
+    }
+
+    private static function entero(mixed $valor): int
+    {
+        return is_numeric($valor) ? (int) $valor : 0;
+    }
+
+    private static function texto(mixed $valor): string
+    {
+        return is_scalar($valor) ? (string) $valor : '';
+    }
+
+    /**
+     * Precio por unidad del producto. Las compras guardan el costo unitario del producto;
+     * los precios manuales e importados vienen por unidad de compra (caja, pack) y se dividen
+     * por su factor de conversión.
+     */
+    public static function precioUnitario(int $precio, mixed $factor, string $origen): int
+    {
+        $factor = is_numeric($factor) ? (float) $factor : 1.0;
+        if ($origen === 'COMPRA' || $factor <= 0) {
+            return $precio;
+        }
+
+        return (int) round($precio / $factor);
+    }
+
+    /**
+     * Agrupa los últimos precios por producto y ordena de mayor a menor diferencia entre el
+     * proveedor más barato y el más caro. Solo compara productos con dos o más proveedores.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return array<string, mixed>
+     */
+    public static function compararPrecios(array $rows, int $limite = 20): array
+    {
+        $productos = [];
+        foreach ($rows as $row) {
+            $id = self::entero($row['producto_id'] ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $productos[$id] ??= [
+                'producto_id' => $id,
+                'producto_nombre' => self::texto($row['producto_nombre'] ?? ''),
+                'producto_codigo' => self::texto($row['producto_codigo'] ?? ''),
+                'proveedores' => [],
+            ];
+            $productos[$id]['proveedores'][] = [
+                'proveedor_id' => self::entero($row['proveedor_id'] ?? 0),
+                'proveedor_nombre' => self::texto($row['proveedor_nombre'] ?? ''),
+                'precio_unitario' => self::precioUnitario(self::entero($row['precio_compra'] ?? 0), $row['factor_conversion'] ?? 1, self::texto($row['origen'] ?? '')),
+                'fecha_precio' => self::texto($row['fecha_precio'] ?? ''),
+                'origen' => self::texto($row['origen'] ?? ''),
+            ];
+        }
+
+        $comparados = [];
+        $unSolo = [];
+        $resumen = [];
+        foreach ($productos as $producto) {
+            $proveedores = $producto['proveedores'];
+            usort($proveedores, static fn (array $a, array $b): int => [$a['precio_unitario'], $b['fecha_precio']] <=> [$b['precio_unitario'], $a['fecha_precio']]);
+            if (count($proveedores) < 2) {
+                $unSolo[] = ['producto_id' => $producto['producto_id'], 'producto_nombre' => $producto['producto_nombre']] + $proveedores[0];
+                continue;
+            }
+            $mejor = $proveedores[0];
+            $peor = $proveedores[count($proveedores) - 1];
+            $diferencia = $peor['precio_unitario'] - $mejor['precio_unitario'];
+            $comparados[] = [
+                'proveedores' => $proveedores,
+                'mejor' => $mejor,
+                'diferencia' => $diferencia,
+                'diferencia_pct' => $peor['precio_unitario'] > 0 ? round($diferencia * 100 / $peor['precio_unitario'], 1) : 0.0,
+            ] + $producto;
+            foreach ($proveedores as $p) {
+                $resumen[$p['proveedor_id']] ??= ['proveedor_id' => $p['proveedor_id'], 'proveedor_nombre' => $p['proveedor_nombre'], 'productos_comparados' => 0, 'productos_mas_barato' => 0];
+                $resumen[$p['proveedor_id']]['productos_comparados']++;
+                if ($p['precio_unitario'] === $mejor['precio_unitario']) {
+                    $resumen[$p['proveedor_id']]['productos_mas_barato']++;
+                }
+            }
+        }
+
+        usort($comparados, static fn (array $a, array $b): int => [$b['diferencia_pct'], $b['diferencia']] <=> [$a['diferencia_pct'], $a['diferencia']]);
+        $resumen = array_values($resumen);
+        usort($resumen, static fn (array $a, array $b): int => [$b['productos_mas_barato'], $a['proveedor_nombre']] <=> [$a['productos_mas_barato'], $b['proveedor_nombre']]);
+
+        $mensajes = [];
+        if ($comparados === []) {
+            $mensajes[] = $productos === []
+                ? 'Todavia no hay precios de proveedores registrados. Se guardan solos al confirmar compras con proveedor, o puedes cargarlos en Proveedores.'
+                : 'Ningun producto tiene precio de dos o mas proveedores, asi que no hay con que comparar. Cada compra confirmada con proveedor guarda su precio.';
+        }
+
+        return [
+            'productos' => array_slice($comparados, 0, $limite),
+            'total_comparados' => count($comparados),
+            'proveedores' => $resumen,
+            'productos_un_proveedor' => array_slice($unSolo, 0, $limite),
+            'total_un_proveedor' => count($unSolo),
+            'mensajes' => $mensajes,
+        ];
+    }
+
     public function registrarPrecioProducto(int $productoId, array $payload, ?int $userId = null): array
     {
         $empresaId = $this->positiveInt($payload, 'empresa_id');

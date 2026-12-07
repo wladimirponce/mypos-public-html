@@ -119,6 +119,7 @@ def _tool_for_intent(intent: str) -> str:
         "utilidad": "utilidad_periodo",
         "rentabilidad_productos": "rentabilidad_productos",
         "retiro": "retiro_disponible",
+        "precios_proveedores": "mejores_precios_proveedores",
         "compras": "compras_pendientes",
         "folios": "estado_folios_sii",
         "cliente": "buscar_cliente",
@@ -458,7 +459,8 @@ _HELP_TEXT = (
     "• Stock: 'stock crítico', '¿qué se está agotando?', 'stock del pan'\n"
     "• Reposición: '¿qué me sugieres reponer?'\n"
     "• Cajas: 'estado de las cajas', 'cierres pendientes'\n"
-    "• Compras: 'órdenes de compra pendientes'\n"
+    "• Compras: 'órdenes de compra pendientes', '¿qué proveedor tiene mejores precios?', "
+    "'¿quién me vende más barato el café?'\n"
     "• Finanzas: 'IVA del mes', '¿cuánto pago al SII?', '¿cuánto estoy ganando?', "
     "'¿qué productos me dejan más ganancia?', '¿cuánto puedo retirar?'\n"
     "• SII: '¿cuántos folios quedan?'\n"
@@ -603,6 +605,67 @@ def _is_withdrawal_query(text: str) -> bool:
                             "retirar del negocio", "sacar del negocio", "sueldo para mi")):
         return True
     return _contains_any(text, ("retirar", "sacar")) and _contains_any(text, ("ganancia", "utilidad", "para mi"))
+
+
+_SUPPLIER_PRICE_PHRASES = (
+    "vende mas barato", "venden mas barato", "vende mas economico", "venden mas economico",
+    "me vende mas barato", "donde compro mas barato", "donde me conviene comprar",
+    "a quien le compro", "a quien me conviene comprar", "a quien compro",
+    "comparar precios", "compara precios", "comparacion de precios",
+    "comparame los precios", "compara los precios", "comparar los precios",
+)
+
+_SUPPLIER_PRODUCT_MARKERS = (
+    "mas barato ", "mas barata ", "mas baratos ", "mas baratas ",
+    "mas economico ", "mas economica ", "mejor precio de ", "mejor precio del ",
+    "mejor precio para ", "precio de ", "precio del ", "precios de ", "precios del ",
+    "conviene comprar ", "le compro ", "compro ",
+)
+
+_SUPPLIER_PRODUCT_STOPWORDS = {
+    "", "producto", "productos", "todo", "todos", "mis productos", "los productos",
+    "que", "cosas", "mercaderia", "la mercaderia", "compra", "compras",
+}
+
+
+def _is_supplier_price_query(text: str) -> bool:
+    """
+    Qué proveedor vende más barato: "qué proveedor tiene mejores precios", "quién me
+    vende más barato el café", "dónde me conviene comprar el azúcar". "qué conviene
+    comprar" (sin proveedor ni producto) sigue siendo reposición.
+    """
+    if _contains_any(text, _SUPPLIER_PRICE_PHRASES):
+        return True
+    return "proveedor" in text and _contains_any(
+        text, ("barato", "barata", "economico", "mejor precio", "mejores precios", "precio", "conviene"))
+
+
+def _extract_supplier_product(raw: str) -> str:
+    """'¿quién me vende más barato el café?' → 'café'. '' si no nombra un producto."""
+    cleaned = raw.strip(" ?!.,;:¿¡")
+    norm = _normalize_text(cleaned)
+    if len(norm) != len(cleaned):
+        return ""
+    end = max((norm.rfind(m) + len(m) for m in _SUPPLIER_PRODUCT_MARKERS if m in norm), default=-1)
+    if end < 0:
+        return ""
+    tail, tail_norm = cleaned[end:], norm[end:]
+    for cut in (" entre ", " segun ", " de mis proveedores", " de los proveedores", " de proveedores",
+                " con mis proveedores", " en mis proveedores"):
+        i = tail_norm.find(cut)
+        if i >= 0:
+            tail, tail_norm = tail[:i], tail_norm[:i]
+    changed = True
+    while changed:
+        changed = False
+        for art in ("el ", "la ", "los ", "las ", "lo ", "un ", "una ", "mi ", "mis "):
+            if tail_norm.startswith(art):
+                tail, tail_norm = tail[len(art):], tail_norm[len(art):]
+                changed = True
+    tail = tail.strip(" ?!.,;:¿¡")
+    if "proveedor" in tail_norm or _normalize_text(tail) in _SUPPLIER_PRODUCT_STOPWORDS or len(tail) > 40:
+        return ""
+    return tail
 
 
 def _is_product_profit_query(text: str) -> bool:
@@ -875,6 +938,12 @@ async def _dispatch_intent(
             "empresa_id": empresa_id, "sucursal_id": sucursal_id,
         }), thread_id)
 
+    if intent == "precios_proveedores":
+        from tools.compras import mejores_precios_proveedores
+        return await _direct(mejores_precios_proveedores.ainvoke({
+            "empresa_id": empresa_id, "producto": query or "",
+        }), thread_id)
+
     if intent == "retiro":
         from tools.analytics import retiro_disponible
         today = cl_time.today()
@@ -1064,6 +1133,8 @@ def _detect_intent_rules(text: str, raw: str) -> tuple[Optional[str], str, str]:
         # query = tipo de exportación; si no se reconoce el tema, igual se
         # despacha a "exportar" y la tool responde el menú de tipos.
         return "exportar", _extract_export_tipo(text), _detect_explicit_period(text)
+    if _is_supplier_price_query(text):
+        return "precios_proveedores", _extract_supplier_product(raw), ""
     if _is_withdrawal_query(text):
         return "retiro", "", _detect_explicit_period(text)
     if _is_product_profit_query(text):

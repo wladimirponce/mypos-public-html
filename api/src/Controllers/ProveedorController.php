@@ -76,6 +76,11 @@ final class ProveedorController
         $this->respond(fn (): array => $this->service->preciosPorProducto((int) ($_GET['empresa_id'] ?? 0), (int) $params['producto_id']));
     }
 
+    public function priceComparison(): void
+    {
+        $this->respond(fn (): array => $this->service->comparacionPrecios($_GET));
+    }
+
     public function providerPrices(array $params): void
     {
         $this->respond(fn (): array => $this->service->preciosPorProveedor((int) ($_GET['empresa_id'] ?? 0), (int) $params['id']));

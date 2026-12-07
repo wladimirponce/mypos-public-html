@@ -3,6 +3,7 @@ Herramientas de compras — solo lectura.
 Endpoints:
   GET /v1/compras?estado=PENDIENTE&empresa_id=X       → OC sin confirmar
   GET /v1/compras-inteligentes/sugerencias?empresa_id=X → reposición automática
+  GET /v1/proveedores/comparacion-precios?empresa_id=X  → qué proveedor vende más barato
 """
 
 from __future__ import annotations
@@ -124,4 +125,85 @@ async def sugerencias_reposicion(
         if len(sugerencias) > 10:
             lines.append(f"  … y {len(sugerencias) - 10} más.")
 
+    return "\n".join(lines)
+
+
+def _clp(valor) -> str:
+    return f"${int(valor or 0):,.0f}".replace(",", ".")
+
+
+def _fecha_corta(fecha: str) -> str:
+    partes = (fecha or "")[:10].split("-")
+    return f"{partes[2]}-{partes[1]}" if len(partes) == 3 else fecha
+
+
+@tool
+async def mejores_precios_proveedores(
+    empresa_id: int,
+    producto: str = "",
+    limite: int = 8,
+) -> str:
+    """
+    Compara el último precio de compra de cada proveedor: qué proveedor vende más
+    barato cada producto y cuánto se ahorra por unidad. Sin `producto`, muestra los
+    productos con mayor diferencia entre proveedores y qué proveedor conviene más.
+
+    Args:
+        empresa_id: ID de la empresa del operador autenticado.
+        producto: nombre, código o código de barra para comparar un producto (opcional).
+        limite: máximo de productos a listar (default 8).
+    """
+    limite = max(1, min(limite, 20))
+    params: dict = {"limite": limite}
+    if producto.strip():
+        params["buscar"] = producto.strip()
+
+    try:
+        data = await web_get("/v1/proveedores/comparacion-precios", empresa_id, params)
+    except Exception as exc:
+        return f"No pude comparar precios de proveedores: {exc}"
+    if not data.get("success"):
+        return data.get("message") or "No pude comparar precios de proveedores."
+
+    payload = data.get("data") or {}
+    productos = payload.get("productos") or []
+    un_proveedor = payload.get("productos_un_proveedor") or []
+    lines: list[str] = []
+
+    if productos:
+        if producto.strip():
+            lines.append(f"Precios de compra por proveedor para \"{producto.strip()}\" (último precio de cada uno):")
+        else:
+            total = int(payload.get("total_comparados") or len(productos))
+            lines.append(f"Comparé {total} producto(s) que compras a dos o más proveedores (último precio de cada uno).")
+            resumen = payload.get("proveedores") or []
+            if resumen and int(resumen[0].get("productos_mas_barato") or 0) > 0:
+                top = resumen[0]
+                lines.append(
+                    f"El más conveniente es {top.get('proveedor_nombre')}: más barato en "
+                    f"{top.get('productos_mas_barato')} de {top.get('productos_comparados')} productos comparados."
+                )
+            lines.append("Donde más ahorras eligiendo proveedor:")
+        for p in productos:
+            precios = " · ".join(
+                f"{x.get('proveedor_nombre')} {_clp(x.get('precio_unitario'))} ({_fecha_corta(str(x.get('fecha_precio') or ''))})"
+                for x in (p.get("proveedores") or [])[:4]
+            )
+            mejor = (p.get("mejor") or {}).get("proveedor_nombre") or "?"
+            lines.append(
+                f"  • {p.get('producto_nombre')}: conviene {mejor}, ahorras {_clp(p.get('diferencia'))} por unidad "
+                f"({str(p.get('diferencia_pct')).replace('.', ',')}%). {precios}"
+            )
+
+    if un_proveedor and (producto.strip() or not productos):
+        lines.append("Con precio de un solo proveedor (no hay con qué comparar):")
+        for x in un_proveedor[:limite]:
+            lines.append(f"  • {x.get('producto_nombre')}: {x.get('proveedor_nombre')} {_clp(x.get('precio_unitario'))}")
+    elif un_proveedor:
+        lines.append(f"Otros {payload.get('total_un_proveedor')} producto(s) tienen precio de un solo proveedor.")
+
+    if not un_proveedor:
+        lines.extend(str(m) for m in payload.get("mensajes") or [])
+    if productos or un_proveedor:
+        lines.append("Los precios se guardan solos al confirmar compras con proveedor. Detalle en Proveedores.")
     return "\n".join(lines)
