@@ -13,6 +13,12 @@ use Throwable;
 
 final class EgresoService
 {
+    /**
+     * Cómo se pagó el gasto. Solo EFECTIVO sale de la caja (exige caja abierta y crea el
+     * movimiento); transferencia y tarjeta se pagan fuera de caja y no tocan el cierre.
+     */
+    public const METODOS_PAGO = ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA'];
+
     private EgresoRepository $repository;
     private CajaRepository $cajas;
 
@@ -41,6 +47,10 @@ final class EgresoService
         $fecha = (string) ($payload['fecha_egreso'] ?? date('Y-m-d'));
         if ($quienRecibe === '' || $motivo === '') throw new HttpException('Quien recibe y motivo son obligatorios', 422);
         if (!DateTimeImmutable::createFromFormat('Y-m-d', $fecha)) throw new HttpException('Fecha de egreso invalida', 422);
+        $metodo = self::metodoPago($payload['metodo_pago'] ?? null);
+        if ($metodo !== 'EFECTIVO') {
+            return $this->createFueraDeCaja($userId, $empresaId, $sucursalId, $fecha, $quienRecibe, $motivo, $monto, $metodo, $payload);
+        }
 
         $connection = $this->repository->connection();
         try {
@@ -72,6 +82,56 @@ final class EgresoService
         }
     }
 
+    /** Método de pago normalizado; sin indicar es EFECTIVO, como siempre. */
+    public static function metodoPago(mixed $valor): string
+    {
+        $metodo = is_string($valor) && trim($valor) !== '' ? strtoupper(trim($valor)) : 'EFECTIVO';
+        if (!in_array($metodo, self::METODOS_PAGO, true)) {
+            throw new HttpException('Metodo de pago invalido: use EFECTIVO, TRANSFERENCIA o TARJETA', 422);
+        }
+
+        return $metodo;
+    }
+
+    /**
+     * Gasto pagado por transferencia o tarjeta: no exige caja abierta ni mueve la caja.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{egreso_id:int, monto:int, metodo_pago_codigo:string}
+     */
+    private function createFueraDeCaja(
+        int $userId,
+        int $empresaId,
+        int $sucursalId,
+        string $fecha,
+        string $quienRecibe,
+        string $motivo,
+        int $monto,
+        string $metodo,
+        array $payload
+    ): array {
+        $comprobante = is_string($payload['comprobante_referencia'] ?? null) ? trim($payload['comprobante_referencia']) : '';
+        $connection = $this->repository->connection();
+        try {
+            $connection->beginTransaction();
+            $id = $this->repository->insert([
+                'empresa_id' => $empresaId, 'sucursal_id' => $sucursalId, 'caja_apertura_id' => null,
+                'usuario_id' => $userId, 'fecha_egreso' => $fecha, 'quien_recibe' => $quienRecibe,
+                'motivo' => $motivo, 'descripcion' => $motivo, 'monto' => $monto,
+                'metodo_pago_codigo' => $metodo, 'comprobante_referencia' => $comprobante !== '' ? mb_substr($comprobante, 0, 120) : null,
+            ]);
+            AuditoriaService::registrarEvento(['empresa_id' => $empresaId, 'sucursal_id' => $sucursalId, 'usuario_id' => $userId,
+                'modulo' => 'egresos', 'accion' => 'crear', 'entidad' => 'egresos', 'entidad_id' => $id,
+                'descripcion' => 'Egreso registrado fuera de caja',
+                'datos_nuevos' => ['monto' => $monto, 'quien_recibe' => $quienRecibe, 'motivo' => $motivo, 'metodo_pago' => $metodo]], $connection);
+            $connection->commit();
+            return ['egreso_id' => $id, 'monto' => $monto, 'metodo_pago_codigo' => $metodo];
+        } catch (Throwable $e) {
+            if ($connection->inTransaction()) $connection->rollBack();
+            throw $e;
+        }
+    }
+
     public function cancel(int $userId, int $id, array $payload): array
     {
         $this->assertSchemaReady();
@@ -84,6 +144,14 @@ final class EgresoService
             $expense = $this->repository->findForUpdate($empresaId, $id);
             if ($expense === null) throw new HttpException('Egreso no encontrado', 404);
             if ($expense['estado'] === 'ANULADO') throw new HttpException('El egreso ya esta anulado', 422);
+            if (($expense['metodo_pago_codigo'] ?? 'EFECTIVO') !== 'EFECTIVO' || empty($expense['caja_apertura_id'])) {
+                // Pagado fuera de caja: se anula sin reversa en la caja.
+                $this->repository->cancel($id, $userId, $reason);
+                AuditoriaService::registrarEvento(['empresa_id' => $empresaId, 'sucursal_id' => (int) $expense['sucursal_id'], 'usuario_id' => $userId,
+                    'modulo' => 'egresos', 'accion' => 'anular', 'entidad' => 'egresos', 'entidad_id' => $id, 'descripcion' => 'Egreso anulado'], $connection);
+                $connection->commit();
+                return ['egreso_id' => $id, 'estado' => 'ANULADO'];
+            }
             $opening = $this->cajas->findOpeningForUpdate($empresaId, (int) $expense['caja_apertura_id']);
             if ($opening === null || $opening['estado'] !== 'ABIERTA') throw new HttpException('No se puede anular un egreso despues de cerrar su caja', 422);
             $this->cajas->insertMovement([

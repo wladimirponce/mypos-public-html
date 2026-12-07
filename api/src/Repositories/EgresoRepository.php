@@ -27,10 +27,12 @@ final class EgresoRepository
     {
         $stmt = $this->connection->prepare(
             'INSERT INTO egresos (empresa_id, sucursal_id, caja_apertura_id, usuario_id,
-                fecha_egreso, quien_recibe, motivo, descripcion, monto, metodo_pago_codigo)
+                fecha_egreso, quien_recibe, motivo, descripcion, monto, metodo_pago_codigo, comprobante_referencia)
              VALUES (:empresa_id, :sucursal_id, :caja_apertura_id, :usuario_id,
-                :fecha_egreso, :quien_recibe, :motivo, :descripcion, :monto, \'EFECTIVO\')'
+                :fecha_egreso, :quien_recibe, :motivo, :descripcion, :monto, :metodo_pago_codigo, :comprobante_referencia)'
         );
+        $data['metodo_pago_codigo'] = $data['metodo_pago_codigo'] ?? 'EFECTIVO';
+        $data['comprobante_referencia'] = $data['comprobante_referencia'] ?? null;
         $stmt->execute($data);
         return (int) $this->connection->lastInsertId();
     }
