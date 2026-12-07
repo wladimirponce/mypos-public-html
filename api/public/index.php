@@ -878,6 +878,7 @@ $router->get('/api/v1/analytics/impacto-inteligencia', protectedRoute([$intelige
 $router->post('/api/v1/inteligencia/feedback', protectedRoute([$inteligenciaController, 'feedback'], 'reportes.ver'));
 $router->get('/api/v1/reportes/utilidad', protectedRoute([$reporteController, 'utilidad'], 'reportes.ver'));
 $router->get('/api/v1/reportes/utilidad/productos', protectedRoute([$reporteController, 'utilidadProductos'], 'reportes.ver'));
+$router->get('/api/v1/reportes/utilidad/retiro', protectedRoute([$reporteController, 'retiroDisponible'], 'reportes.ver'));
 $router->get('/api/v1/reportes/salud-financiera', protectedRoute([$reporteController, 'saludFinanciera'], 'reportes.ver'));
 $router->get('/api/v1/reportes/resumen-ventas', protectedRoute([$reporteController, 'resumenVentas'], 'reportes.ver'));
 $router->get('/api/v1/reportes/ventas-por-dia', protectedRoute([$reporteController, 'ventasPorDia'], 'reportes.ver'));

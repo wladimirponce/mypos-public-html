@@ -139,3 +139,26 @@ async def rentabilidad_productos(
     lines.extend(m for m in (payload.get("mensajes") or []) if not str(m).startswith("Los productos que más ganancia"))
     lines.append("Detalle completo en Informes → Utilidad del mes.")
     return "\n".join(lines)
+
+
+@tool
+async def retiro_disponible(
+    empresa_id: int,
+    mes: str = "",
+    sucursal_id: int | None = None,
+) -> str:
+    """Cuánto puede retirar el dueño este mes sin descapitalizar el negocio.
+
+    Parte de la utilidad neta y descuenta el PPM, el fiado sin cobrar y lo ya retirado;
+    informa aparte el IVA que hay que guardar. `mes` (YYYY-MM); sin mes, el mes en curso.
+    """
+    params = _params_periodo(mes, "", "", sucursal_id)
+    data = await web_get("/v1/reportes/utilidad/retiro", empresa_id, params)
+    payload = data.get("data") or {}
+    if not data.get("success"):
+        return data.get("message", "No fue posible calcular cuánto puedes retirar.")
+
+    lines = [f"Retiro del mes {payload.get('mes')}: disponible {clp(payload.get('disponible'))}."]
+    lines.extend(str(m) for m in payload.get("mensajes") or [])
+    lines.append("Detalle en Informes → Utilidad del mes.")
+    return "\n".join(lines)

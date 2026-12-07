@@ -587,6 +587,142 @@ final class ReporteService
     }
 
     /**
+     * Cuánto puede retirar el dueño del mes sin descapitalizar el negocio.
+     * Acepta `mes=YYYY-MM` (default: mes en curso). Los impuestos salen del cálculo F29
+     * (IVA y PPM); si el F29 no se puede calcular, se informa sin ellos.
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, mixed>
+     */
+    public function retiroDisponible(int $userId, array $filters): array
+    {
+        $mes = is_string($filters['mes'] ?? null) && $filters['mes'] !== '' ? $filters['mes'] : $this->today();
+        $filters['mes'] = substr($mes, 0, 7);
+        unset($filters['fecha_desde'], $filters['fecha_hasta']);
+        [$empresaId, $sucursalId, $from, $to] = $this->filters($this->conMes($filters));
+
+        $utilidad = $this->utilidadPeriodo($filters);
+        $retiros = $this->repository->retirosCajaPeriodo($empresaId, $sucursalId, $from, $to);
+        $fiado = $this->repository->fiadoPendientePeriodo($empresaId, $sucursalId, $from, $to);
+
+        $impuestos = null;
+        try {
+            $f29 = (new F29Service())->calcular($userId, ['empresa_id' => $empresaId, 'periodo' => $filters['mes']]);
+            $impuestos = [
+                'iva_a_pagar' => max(0, (int) ($f29['cod_547'] ?? 0)),
+                'ppm' => max(0, (int) ($f29['cod_63'] ?? 0)),
+            ];
+        } catch (\Throwable) {
+            // Sin F29 calculable: el retiro se informa sin impuestos y lo dice.
+        }
+
+        return [
+            'empresa_id' => $empresaId,
+            'sucursal_id' => $sucursalId,
+            'mes' => $filters['mes'],
+            'fecha_desde' => $from,
+            'fecha_hasta' => $to,
+        ] + self::calcularRetiro(
+            is_int($utilidad['utilidad_neta']) ? $utilidad['utilidad_neta'] : 0,
+            $impuestos,
+            $fiado,
+            $retiros['retiros_dueno'],
+            $retiros['otros_retiros'],
+            is_string($utilidad['advertencia']) ? $utilidad['advertencia'] : null
+        );
+    }
+
+    /**
+     * Cálculo puro del retiro: utilidad neta − PPM − fiado sin cobrar − retiros ya hechos.
+     * El IVA no se resta (la utilidad ya está sin IVA), pero se informa como plata a guardar.
+     *
+     * @param array{iva_a_pagar:int, ppm:int}|null $impuestos
+     * @return array<string, mixed>
+     */
+    public static function calcularRetiro(
+        int $utilidadNeta,
+        ?array $impuestos,
+        int $fiadoPendiente,
+        int $retirosDueno,
+        int $otrosRetiros = 0,
+        ?string $advertencia = null
+    ): array {
+        $ppm = $impuestos['ppm'] ?? 0;
+        $iva = $impuestos['iva_a_pagar'] ?? 0;
+        $maximo = max(0, $utilidadNeta - $ppm - $fiadoPendiente);
+        $disponible = max(0, $maximo - $retirosDueno);
+        $exceso = max(0, $retirosDueno - $maximo);
+
+        $fmt = static fn (int $monto): string => ($monto < 0 ? '-$' : '$') . number_format(abs($monto), 0, ',', '.');
+        $mensajes = [];
+        if ($utilidadNeta <= 0) {
+            $mensajes[] = $utilidadNeta < 0
+                ? sprintf('Este mes el negocio va en pérdida (%s): no hay ganancia para retirar. Lo que saques sale del capital.', $fmt($utilidadNeta))
+                : 'Este mes todavía no hay ganancia para retirar.';
+        } elseif ($disponible > 0) {
+            $mensajes[] = sprintf('Puedes retirar hasta %s este mes sin descapitalizar el negocio.', $fmt($disponible));
+        } elseif ($maximo === 0) {
+            $mensajes[] = 'La ganancia del mes todavía está en fiado o en impuestos: aún no hay plata para retirar.';
+        } else {
+            $mensajes[] = 'Ya retiraste toda la ganancia del mes.';
+        }
+        $partes = [];
+        if ($ppm > 0) {
+            $partes[] = sprintf('%s de PPM (adelanto del impuesto a la renta)', $fmt($ppm));
+        }
+        if ($fiadoPendiente > 0) {
+            $partes[] = sprintf('%s fiado que aún no te pagan', $fmt($fiadoPendiente));
+        }
+        if ($retirosDueno > 0) {
+            $partes[] = sprintf('%s que ya retiraste', $fmt($retirosDueno));
+        }
+        if ($utilidadNeta > 0 && $partes !== []) {
+            $mensajes[] = sprintf('De la ganancia del mes (%s) se descuentan %s.', $fmt($utilidadNeta), self::enumerar($partes));
+        }
+        if ($exceso > 0 && $utilidadNeta > 0) {
+            $mensajes[] = sprintf('Retiraste %s más de lo que dejó el negocio: ese dinero sale del capital para reponer mercadería.', $fmt($exceso));
+        }
+        if ($iva > 0) {
+            $mensajes[] = sprintf('Aparte, guarda %s para el IVA del mes: es del SII y no es ganancia.', $fmt($iva));
+        }
+        if ($impuestos === null) {
+            $mensajes[] = 'No se pudieron estimar los impuestos del mes; revisa el F29 antes de retirar.';
+        }
+        if ($otrosRetiros > 0) {
+            $mensajes[] = sprintf(
+                'Hay %s en otros retiros de caja que no están marcados como retiro del dueño. Si sacas plata para ti, márcalo al registrar el retiro.',
+                $fmt($otrosRetiros)
+            );
+        }
+        if ($advertencia !== null) {
+            $mensajes[] = $advertencia;
+        }
+
+        return [
+            'utilidad_neta' => $utilidadNeta,
+            'ppm' => $ppm,
+            'iva_a_pagar' => $iva,
+            'impuestos_estimados' => $impuestos !== null,
+            'fiado_pendiente' => $fiadoPendiente,
+            'maximo_mes' => $maximo,
+            'retiros_dueno' => $retirosDueno,
+            'otros_retiros' => $otrosRetiros,
+            'disponible' => $disponible,
+            'exceso_retirado' => $exceso,
+            'parcial' => $advertencia !== null,
+            'mensajes' => $mensajes,
+        ];
+    }
+
+    /** @param list<string> $partes */
+    private static function enumerar(array $partes): string
+    {
+        $ultima = array_pop($partes);
+
+        return $partes === [] ? (string) $ultima : implode(', ', $partes) . ' y ' . $ultima;
+    }
+
+    /**
      * Qué productos dejan más ganancia y cuáles casi nada o pierden plata, en pesos netos.
      * Acepta `mes=YYYY-MM` o `fecha_desde`/`fecha_hasta`, y `limit` (1-100, default 10).
      *

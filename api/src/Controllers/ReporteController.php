@@ -85,6 +85,11 @@ final class ReporteController
         $this->respond(fn (): array => $this->service->utilidadPorProducto($_GET));
     }
 
+    public function retiroDisponible(): void
+    {
+        $this->respond(fn (): array => $this->service->retiroDisponible(\Mypos\Core\Auth::id(), $_GET));
+    }
+
     public function saludFinanciera(): void
     {
         $this->respond(function (): array {

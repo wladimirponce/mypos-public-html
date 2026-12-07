@@ -658,6 +658,49 @@ final class ReporteRepository
     }
 
     /** @return array<string, int|string> */
+    /**
+     * Retiros de caja del período: los marcados como retiro del dueño y el resto de
+     * los retiros que no son egresos (depósitos, cambio de sencillo, etc.).
+     *
+     * @return array{retiros_dueno:int, otros_retiros:int}
+     */
+    public function retirosCajaPeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): array
+    {
+        $sucursal = $sucursalId !== null ? ' AND m.sucursal_id = :sucursal_id' : '';
+        $statement = $this->connection->prepare(
+            "SELECT COALESCE(SUM(CASE WHEN m.referencia_tipo = 'RETIRO_DUENO' THEN m.monto ELSE 0 END), 0) AS retiros_dueno,
+                    COALESCE(SUM(CASE WHEN m.referencia_tipo IS NULL THEN m.monto ELSE 0 END), 0) AS otros_retiros
+             FROM caja_movimientos m
+             WHERE m.empresa_id = :empresa_id
+               AND m.tipo = 'RETIRO'
+               AND DATE(m.created_at) BETWEEN :fecha_desde AND :fecha_hasta{$sucursal}"
+        );
+        $statement->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+        $row = $statement->fetch();
+        $monto = static fn (string $campo): int => is_array($row) && is_numeric($row[$campo] ?? null) ? (int) $row[$campo] : 0;
+
+        return [
+            'retiros_dueno' => $monto('retiros_dueno'),
+            'otros_retiros' => $monto('otros_retiros'),
+        ];
+    }
+
+    /** Saldo por cobrar de las ventas fiadas (a crédito) hechas en el período. */
+    public function fiadoPendientePeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): int
+    {
+        $sucursal = $sucursalId !== null ? ' AND c.sucursal_id = :sucursal_id' : '';
+        $statement = $this->connection->prepare(
+            "SELECT COALESCE(SUM(c.saldo_pendiente), 0)
+             FROM creditos_clientes c
+             WHERE c.empresa_id = :empresa_id
+               AND c.estado IN ('PENDIENTE', 'PARCIAL')
+               AND DATE(c.fecha_credito) BETWEEN :fecha_desde AND :fecha_hasta{$sucursal}"
+        );
+        $statement->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+
+        return (int) $statement->fetchColumn();
+    }
+
     private function closureParams(int $empresaId, ?int $sucursalId, string $from, string $to): array
     {
         $params = ['empresa_id' => $empresaId, 'fecha_desde' => $from, 'fecha_hasta' => $to];

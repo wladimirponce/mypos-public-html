@@ -118,6 +118,7 @@ def _tool_for_intent(intent: str) -> str:
         "iva": "resumen_iva",
         "utilidad": "utilidad_periodo",
         "rentabilidad_productos": "rentabilidad_productos",
+        "retiro": "retiro_disponible",
         "compras": "compras_pendientes",
         "folios": "estado_folios_sii",
         "cliente": "buscar_cliente",
@@ -459,7 +460,7 @@ _HELP_TEXT = (
     "• Cajas: 'estado de las cajas', 'cierres pendientes'\n"
     "• Compras: 'órdenes de compra pendientes'\n"
     "• Finanzas: 'IVA del mes', '¿cuánto pago al SII?', '¿cuánto estoy ganando?', "
-    "'¿qué productos me dejan más ganancia?'\n"
+    "'¿qué productos me dejan más ganancia?', '¿cuánto puedo retirar?'\n"
     "• SII: '¿cuántos folios quedan?'\n"
     "• Clientes: 'busca al cliente Juan Pérez', 'cliente RUT 12345678-9'\n"
     "• Exportar: 'envíame un excel del maestro de productos al correo', "
@@ -588,6 +589,20 @@ def _is_iva_query(text: str) -> bool:
     return _contains_any(text, ("iva", "impuesto", "debito fiscal", "credito fiscal",
                                 "libro iva", "cuanto pago sii", "pago al sii",
                                 "pagar al sii", "pagarle al sii", "declaracion"))
+
+
+def _is_withdrawal_query(text: str) -> bool:
+    """
+    Cuánto puede sacar el dueño para sí: "cuánto puedo retirar", "cuánta plata me
+    puedo llevar", "cuánto me puedo pagar de sueldo". "registra un retiro" es una
+    acción y la detecta antes _is_action_request.
+    """
+    if _contains_any(text, ("puedo retirar", "puedo sacar", "me puedo llevar", "puedo llevarme",
+                            "me puedo pagar", "puedo pagarme", "me puedo sacar", "puedo sacarme",
+                            "me puedo retirar", "pude retirar", "cuanto retiro", "retiro del dueno",
+                            "retirar del negocio", "sacar del negocio", "sueldo para mi")):
+        return True
+    return _contains_any(text, ("retirar", "sacar")) and _contains_any(text, ("ganancia", "utilidad", "para mi"))
 
 
 def _is_product_profit_query(text: str) -> bool:
@@ -860,6 +875,14 @@ async def _dispatch_intent(
             "empresa_id": empresa_id, "sucursal_id": sucursal_id,
         }), thread_id)
 
+    if intent == "retiro":
+        from tools.analytics import retiro_disponible
+        today = cl_time.today()
+        mes = ((today.replace(day=1) - timedelta(days=1)) if periodo == "mes_anterior" else today).strftime("%Y-%m")
+        return await _direct(retiro_disponible.ainvoke({
+            "empresa_id": empresa_id, "sucursal_id": sucursal_id, "mes": mes,
+        }), thread_id)
+
     if intent in ("utilidad", "rentabilidad_productos"):
         from tools.analytics import rentabilidad_productos, utilidad_periodo
         today = cl_time.today()
@@ -1041,6 +1064,8 @@ def _detect_intent_rules(text: str, raw: str) -> tuple[Optional[str], str, str]:
         # query = tipo de exportación; si no se reconoce el tema, igual se
         # despacha a "exportar" y la tool responde el menú de tipos.
         return "exportar", _extract_export_tipo(text), _detect_explicit_period(text)
+    if _is_withdrawal_query(text):
+        return "retiro", "", _detect_explicit_period(text)
     if _is_product_profit_query(text):
         return "rentabilidad_productos", "", _detect_explicit_period(text)
     if _is_profit_query(text):

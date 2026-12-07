@@ -58,6 +58,7 @@ FINANZAS
 - capital_inmovilizado   → inventario sin movimiento y dinero inmovilizado
 - utilidad_periodo       → cuánto se ganó: utilidad bruta y neta del mes o rango
 - rentabilidad_productos → qué productos dejan más ganancia y cuáles se venden bajo costo
+- retiro_disponible      → cuánto puede retirar el dueño este mes sin descapitalizar el negocio
 
 SII
 - estado_folios_sii      → folios disponibles por tipo de DTE y alertas de CAF

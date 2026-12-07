@@ -228,6 +228,8 @@ final class CajaService
             'concepto' => $concept,
             'monto' => $amount,
             'observacion' => $payload['observacion'] ?? null,
+            // Retiro del dueño: cuenta en "cuánto puedo retirar" (reportes/utilidad/retiro).
+            'referencia_tipo' => $type === 'RETIRO' && filter_var($payload['retiro_dueno'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 'RETIRO_DUENO' : null,
         ]);
 
         AuditoriaService::registrarEvento([

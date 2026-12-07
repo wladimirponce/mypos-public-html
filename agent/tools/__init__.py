@@ -10,6 +10,7 @@ from tools.escalate import guia_accion_manual
 from tools.exportar import exportar_excel_a_correo
 from tools.analytics import (
     calidad_datos, analitica_negocio, capital_inmovilizado, utilidad_periodo, rentabilidad_productos,
+    retiro_disponible,
 )
 
 ALL_TOOLS = [
@@ -35,6 +36,7 @@ ALL_TOOLS = [
     capital_inmovilizado,
     utilidad_periodo,
     rentabilidad_productos,
+    retiro_disponible,
     # SII
     estado_folios_sii,
     # Exportaciones (Excel al correo registrado de la empresa)

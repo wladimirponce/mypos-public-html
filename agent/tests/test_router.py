@@ -89,6 +89,12 @@ ROUTER_CASES = [
     ("cuales son los productos mas rentables del mes pasado", "rentabilidad_productos", None, "mes_anterior"),
     ("que producto tiene mas margen", "rentabilidad_productos", None, ""),
     ("que estoy vendiendo bajo costo", "rentabilidad_productos", None, ""),
+    # Cuánto puede retirar el dueño
+    ("cuanto puedo retirar este mes", "retiro", None, "mes"),
+    ("cuanta plata me puedo llevar", "retiro", None, ""),
+    ("cuanto me puedo pagar de sueldo", "retiro", None, ""),
+    ("cuanto de la ganancia puedo sacar", "retiro", None, ""),
+    ("cuanto pude retirar el mes pasado", "retiro", None, "mes_anterior"),
     ("cuantos folios quedan", "folios", None, None),
     ("folios disponibles de boletas", "folios", None, None),
     # Compras
