@@ -8,7 +8,24 @@ use PDO;
 
 final class EgresoRepository
 {
+    private ?bool $tipoEgresoDisponible = null;
+
     public function __construct(private readonly PDO $connection) {}
+
+    /** Migración 103_egresos_retiro_dueno aplicada (columna egresos.tipo_egreso). */
+    public function tipoEgresoDisponible(): bool
+    {
+        if ($this->tipoEgresoDisponible === null) {
+            $stmt = $this->connection->prepare(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'egresos' AND COLUMN_NAME = 'tipo_egreso'"
+            );
+            $stmt->execute();
+            $this->tipoEgresoDisponible = (int) $stmt->fetchColumn() === 1;
+        }
+
+        return $this->tipoEgresoDisponible;
+    }
 
     public function connection(): PDO { return $this->connection; }
 
@@ -25,14 +42,22 @@ final class EgresoRepository
 
     public function insert(array $data): int
     {
+        $tipo = $this->tipoEgresoDisponible();
         $stmt = $this->connection->prepare(
             'INSERT INTO egresos (empresa_id, sucursal_id, caja_apertura_id, usuario_id,
-                fecha_egreso, quien_recibe, motivo, descripcion, monto, metodo_pago_codigo, comprobante_referencia)
+                fecha_egreso, quien_recibe, motivo, descripcion, monto, metodo_pago_codigo, comprobante_referencia'
+                . ($tipo ? ', tipo_egreso' : '') . ')
              VALUES (:empresa_id, :sucursal_id, :caja_apertura_id, :usuario_id,
-                :fecha_egreso, :quien_recibe, :motivo, :descripcion, :monto, :metodo_pago_codigo, :comprobante_referencia)'
+                :fecha_egreso, :quien_recibe, :motivo, :descripcion, :monto, :metodo_pago_codigo, :comprobante_referencia'
+                . ($tipo ? ', :tipo_egreso' : '') . ')'
         );
         $data['metodo_pago_codigo'] = $data['metodo_pago_codigo'] ?? 'EFECTIVO';
         $data['comprobante_referencia'] = $data['comprobante_referencia'] ?? null;
+        if ($tipo) {
+            $data['tipo_egreso'] = $data['tipo_egreso'] ?? 'GASTO';
+        } else {
+            unset($data['tipo_egreso']);
+        }
         $stmt->execute($data);
         return (int) $this->connection->lastInsertId();
     }

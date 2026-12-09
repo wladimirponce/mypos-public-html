@@ -25,7 +25,7 @@
 </FilesMatch>
 
 # Herramientas de diagnostico/migracion nunca se ejecutan por HTTP.
-<FilesMatch "(?i)^(?:diag_.*|repair_.*|migrate_.*|setup|tools_.*)\.php$">
+<FilesMatch "(?i)^(?:diag_.*|repair_.*|migrate_.*|show_.*|setup|tools_.*)\.php$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

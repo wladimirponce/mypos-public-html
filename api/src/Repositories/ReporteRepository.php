@@ -11,6 +11,8 @@ final class ReporteRepository
     /** Costo actual del producto (alias `p`), para líneas vendidas sin costo histórico. */
     private const COSTO_PRODUCTO_SQL = 'COALESCE(NULLIF(p.costo_actual, 0), NULLIF(p.precio_costo, 0), 0)';
 
+    private ?bool $tipoEgresoDisponible = null;
+
     public function __construct(private readonly PDO $connection)
     {
     }
@@ -318,6 +320,8 @@ final class ReporteRepository
     public function gastosPeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): array
     {
         $sucursal = $sucursalId !== null ? ' AND e.sucursal_id = :sucursal_id' : '';
+        // El retiro del dueño (migración 103) no es gasto del negocio.
+        $sucursal .= $this->tipoEgresoDisponible() ? " AND e.tipo_egreso <> 'RETIRO_DUENO'" : '';
         $statement = $this->connection->prepare(
             "SELECT COALESCE(NULLIF(TRIM(c.nombre), ''), NULLIF(TRIM(e.motivo), ''), e.descripcion) AS concepto,
                     COUNT(*) AS cantidad,
@@ -658,6 +662,42 @@ final class ReporteRepository
     }
 
     /** @return array<string, int|string> */
+    /** Migración 103_egresos_retiro_dueno aplicada (columna egresos.tipo_egreso). */
+    private function tipoEgresoDisponible(): bool
+    {
+        if ($this->tipoEgresoDisponible === null) {
+            $statement = $this->connection->prepare(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'egresos' AND COLUMN_NAME = 'tipo_egreso'"
+            );
+            $statement->execute();
+            $this->tipoEgresoDisponible = (int) $statement->fetchColumn() === 1;
+        }
+
+        return $this->tipoEgresoDisponible;
+    }
+
+    /** Retiros del dueño registrados como egreso pagado por transferencia o tarjeta. */
+    public function retirosDuenoEgresosPeriodo(int $empresaId, ?int $sucursalId, string $from, string $to): int
+    {
+        if (!$this->tipoEgresoDisponible()) {
+            return 0;
+        }
+        $sucursal = $sucursalId !== null ? ' AND e.sucursal_id = :sucursal_id' : '';
+        $statement = $this->connection->prepare(
+            "SELECT COALESCE(SUM(e.monto), 0)
+             FROM egresos e
+             WHERE e.empresa_id = :empresa_id
+               AND e.estado = 'REGISTRADO'
+               AND e.tipo_egreso = 'RETIRO_DUENO'
+               AND e.fecha_egreso BETWEEN :fecha_desde AND :fecha_hasta{$sucursal}"
+        );
+        $statement->execute($this->closureParams($empresaId, $sucursalId, $from, $to));
+        $total = $statement->fetchColumn();
+
+        return is_numeric($total) ? (int) $total : 0;
+    }
+
     /**
      * Retiros de caja del período: los marcados como retiro del dueño y el resto de
      * los retiros que no son egresos (depósitos, cambio de sencillo, etc.).

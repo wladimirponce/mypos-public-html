@@ -632,6 +632,7 @@ final class ReporteService
 
         $utilidad = $this->utilidadPeriodo($filters);
         $retiros = $this->repository->retirosCajaPeriodo($empresaId, $sucursalId, $from, $to);
+        $retirosTransferencia = $this->repository->retirosDuenoEgresosPeriodo($empresaId, $sucursalId, $from, $to);
         $fiado = $this->repository->fiadoPendientePeriodo($empresaId, $sucursalId, $from, $to);
 
         $impuestos = null;
@@ -651,11 +652,13 @@ final class ReporteService
             'mes' => $filters['mes'],
             'fecha_desde' => $from,
             'fecha_hasta' => $to,
+            'retiros_dueno_caja' => $retiros['retiros_dueno'],
+            'retiros_dueno_transferencia' => $retirosTransferencia,
         ] + self::calcularRetiro(
             is_int($utilidad['utilidad_neta']) ? $utilidad['utilidad_neta'] : 0,
             $impuestos,
             $fiado,
-            $retiros['retiros_dueno'],
+            $retiros['retiros_dueno'] + $retirosTransferencia,
             $retiros['otros_retiros'],
             is_string($utilidad['advertencia']) ? $utilidad['advertencia'] : null
         );

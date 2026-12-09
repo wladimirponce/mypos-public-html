@@ -19,6 +19,9 @@ final class EgresoService
      */
     public const METODOS_PAGO = ['EFECTIVO', 'TRANSFERENCIA', 'TARJETA'];
 
+    /** Plata que el dueño saca para sí: no es gasto del negocio y se descuenta en "cuánto puedo retirar". */
+    public const TIPO_RETIRO_DUENO = 'RETIRO_DUENO';
+
     private EgresoRepository $repository;
     private CajaRepository $cajas;
 
@@ -48,6 +51,10 @@ final class EgresoService
         if ($quienRecibe === '' || $motivo === '') throw new HttpException('Quien recibe y motivo son obligatorios', 422);
         if (!DateTimeImmutable::createFromFormat('Y-m-d', $fecha)) throw new HttpException('Fecha de egreso invalida', 422);
         $metodo = self::metodoPago($payload['metodo_pago'] ?? null);
+        $payload['tipo_egreso'] = self::tipoEgreso($payload['retiro_dueno'] ?? false, $metodo);
+        if ($payload['tipo_egreso'] === self::TIPO_RETIRO_DUENO && !$this->repository->tipoEgresoDisponible()) {
+            throw new HttpException('Para registrar retiros del dueno por transferencia aplica la migracion 103_egresos_retiro_dueno.', 503);
+        }
         if ($metodo !== 'EFECTIVO') {
             return $this->createFueraDeCaja($userId, $empresaId, $sucursalId, $fecha, $quienRecibe, $motivo, $monto, $metodo, $payload);
         }
@@ -94,10 +101,27 @@ final class EgresoService
     }
 
     /**
+     * GASTO o RETIRO_DUENO. El retiro del dueño en efectivo ya existe en Caja (retiro marcado
+     * "Es retiro del dueño"); aquí solo se acepta pagado por transferencia o tarjeta.
+     */
+    public static function tipoEgreso(mixed $retiroDueno, string $metodo): string
+    {
+        $es = $retiroDueno === true || in_array($retiroDueno, [1, '1', 'true', 'on', 'si'], true);
+        if (!$es) {
+            return 'GASTO';
+        }
+        if ($metodo === 'EFECTIVO') {
+            throw new HttpException('El retiro del dueno en efectivo se registra en Caja como retiro, marcando "Es retiro del dueno".', 422);
+        }
+
+        return self::TIPO_RETIRO_DUENO;
+    }
+
+    /**
      * Gasto pagado por transferencia o tarjeta: no exige caja abierta ni mueve la caja.
      *
      * @param array<string, mixed> $payload
-     * @return array{egreso_id:int, monto:int, metodo_pago_codigo:string}
+     * @return array{egreso_id:int, monto:int, metodo_pago_codigo:string, tipo_egreso:string}
      */
     private function createFueraDeCaja(
         int $userId,
@@ -111,6 +135,7 @@ final class EgresoService
         array $payload
     ): array {
         $comprobante = is_string($payload['comprobante_referencia'] ?? null) ? trim($payload['comprobante_referencia']) : '';
+        $tipo = ($payload['tipo_egreso'] ?? null) === self::TIPO_RETIRO_DUENO ? self::TIPO_RETIRO_DUENO : 'GASTO';
         $connection = $this->repository->connection();
         try {
             $connection->beginTransaction();
@@ -119,13 +144,14 @@ final class EgresoService
                 'usuario_id' => $userId, 'fecha_egreso' => $fecha, 'quien_recibe' => $quienRecibe,
                 'motivo' => $motivo, 'descripcion' => $motivo, 'monto' => $monto,
                 'metodo_pago_codigo' => $metodo, 'comprobante_referencia' => $comprobante !== '' ? mb_substr($comprobante, 0, 120) : null,
+                'tipo_egreso' => $tipo,
             ]);
             AuditoriaService::registrarEvento(['empresa_id' => $empresaId, 'sucursal_id' => $sucursalId, 'usuario_id' => $userId,
                 'modulo' => 'egresos', 'accion' => 'crear', 'entidad' => 'egresos', 'entidad_id' => $id,
-                'descripcion' => 'Egreso registrado fuera de caja',
-                'datos_nuevos' => ['monto' => $monto, 'quien_recibe' => $quienRecibe, 'motivo' => $motivo, 'metodo_pago' => $metodo]], $connection);
+                'descripcion' => $tipo === self::TIPO_RETIRO_DUENO ? 'Retiro del dueno registrado fuera de caja' : 'Egreso registrado fuera de caja',
+                'datos_nuevos' => ['monto' => $monto, 'quien_recibe' => $quienRecibe, 'motivo' => $motivo, 'metodo_pago' => $metodo, 'tipo_egreso' => $tipo]], $connection);
             $connection->commit();
-            return ['egreso_id' => $id, 'monto' => $monto, 'metodo_pago_codigo' => $metodo];
+            return ['egreso_id' => $id, 'monto' => $monto, 'metodo_pago_codigo' => $metodo, 'tipo_egreso' => $tipo];
         } catch (Throwable $e) {
             if ($connection->inTransaction()) $connection->rollBack();
             throw $e;
