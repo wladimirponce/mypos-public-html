@@ -1021,7 +1021,12 @@ final class CrmController
 
                 $nombre      = $tpl['name'];
                 if (is_string($nombre) && strtolower($nombre) === 'hello_world') continue;
-                $nombreVisible = $nombre === 'saludo_inicial_es' ? 'Saludo inicial' : $nombre;
+                $nombreVisible = match ($nombre) {
+                    'saludo_inicial_es' => 'Saludo inicial',
+                    'saludo_cliente_mypos_es' => 'Saludo cliente MyPOS',
+                    'retomar_venta_mypos_es' => 'Retomar venta MyPOS',
+                    default => $nombre,
+                };
                 $idioma      = $tpl['language'] ?? 'es';
                 $categoria   = $tpl['category'] ?? 'UTILITY';
                 $headerTexto = null; $bodyTexto = ''; $footerTexto = null;
@@ -1424,6 +1429,37 @@ final class CrmController
         } catch (Throwable $e) {
             error_log($e->getMessage());
             Response::error('Error al obtener agentes', null, 500);
+        }
+    }
+
+    public function analizarSeguimiento(): void
+    {
+        try {
+            [$empresaId] = $this->auth();
+            $result = (new \Mypos\Services\CrmSeguimientoService())->analizar($empresaId);
+            Response::success($result);
+        } catch (HttpException $e) {
+            Response::error($e->getMessage(), null, $e->statusCode());
+        } catch (Throwable $e) {
+            error_log('[analizarSeguimiento] ' . $e->getMessage());
+            Response::error('Error al analizar seguimiento del CRM', null, 500);
+        }
+    }
+
+    public function ejecutarSeguimiento(): void
+    {
+        try {
+            [$empresaId, $userId] = $this->auth();
+            $body = Request::json();
+            $rawItems = $body['items'] ?? [];
+            $items = is_array($rawItems) ? array_values($rawItems) : [];
+            $result = (new \Mypos\Services\CrmSeguimientoService())->ejecutar($empresaId, $userId, $items);
+            Response::success($result);
+        } catch (HttpException $e) {
+            Response::error($e->getMessage(), null, $e->statusCode());
+        } catch (Throwable $e) {
+            error_log('[ejecutarSeguimiento] ' . $e->getMessage());
+            Response::error('Error al ejecutar seguimiento del CRM', null, 500);
         }
     }
 }
