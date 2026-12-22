@@ -935,17 +935,18 @@ final class CrmController
             }
 
             // Resolver variables en el body para guardar texto legible en historial
-            $bodyLegible = (string)$tpl['body_texto'];
+            $bodyLegible = (is_array($tpl) && is_string($tpl['body_texto'] ?? null)) ? $tpl['body_texto'] : '';
             if (is_array($variables)) {
                 foreach ($variables as $k => $v) {
-                    $bodyLegible = str_replace('{{' . $k . '}}', (string)$v, $bodyLegible);
+                    $bodyLegible = str_replace('{{' . $k . '}}', is_scalar($v) ? (string)$v : '', $bodyLegible);
                 }
             }
+            $tplNombreLog = (is_array($tpl) && is_string($tpl['nombre'] ?? null)) ? $tpl['nombre'] : '';
 
             // Guardar como OUTBOUND en historial
             $db->prepare(
                 'INSERT INTO whatsapp_messages (conversation_id, direction, message_text) VALUES (?, "OUTBOUND", ?)'
-            )->execute([$convId, "[Template: {$tpl['nombre']}] " . $bodyLegible]);
+            )->execute([$convId, "[Template: {$tplNombreLog}] " . $bodyLegible]);
 
             Response::success(['sent' => true]);
         } catch (HttpException $e) {
@@ -1019,7 +1020,7 @@ final class CrmController
                 if (($tpl['status'] ?? '') !== 'APPROVED') continue;
 
                 $nombre      = $tpl['name'];
-                if (strtolower((string)$nombre) === 'hello_world') continue;
+                if (is_string($nombre) && strtolower($nombre) === 'hello_world') continue;
                 $nombreVisible = $nombre === 'saludo_inicial_es' ? 'Saludo inicial' : $nombre;
                 $idioma      = $tpl['language'] ?? 'es';
                 $categoria   = $tpl['category'] ?? 'UTILITY';
@@ -1211,11 +1212,12 @@ final class CrmController
             }
 
             // Resolver body con variables para guardar el mensaje legible
-            $bodyTexto = (string)$template['body_texto'];
+            $bodyTexto = $template['body_texto'];
             foreach ($variables as $k => $v) {
-                $bodyTexto = str_replace('{{'.$k.'}}', (string)$v, $bodyTexto);
+                $bodyTexto = str_replace('{{'.$k.'}}', is_scalar($v) ? (string)$v : '', $bodyTexto);
             }
-            $mensajeHistorial = "[Template: {$template['nombre']}] " . $bodyTexto;
+            $tplNombreIni = (is_array($template) && is_string($template['nombre'] ?? null)) ? $template['nombre'] : '';
+            $mensajeHistorial = "[Template: {$tplNombreIni}] " . (is_string($bodyTexto) ? $bodyTexto : '');
 
             // Guardar mensaje saliente (con fallback si respondido_por no existe)
             try {
