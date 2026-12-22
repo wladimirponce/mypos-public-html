@@ -1,0 +1,1 @@
+{"version":2,"defects":[],"times":{"Mypos\\Tests\\Unit\\Support\\PlanCatalogTest::testNormalizaPlanYAliasConFormatoFlexible":0.804,"Mypos\\Tests\\Unit\\Support\\PlanCatalogTest::testPlanDesconocidoUsaFallbackSeguro":0.017,"Mypos\\Tests\\Unit\\Support\\PlanCatalogTest::testCatalogoEntregaLimitesYPrecio":0.015}}

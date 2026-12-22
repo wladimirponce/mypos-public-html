@@ -649,6 +649,16 @@ final class CrmController
             if (!$result || $status >= 400) {
                 $detail = $result ? substr($result, 0, 200) : 'sin respuesta';
                 error_log("CRM reply WhatsApp error $status: $detail");
+                $errData = $result ? json_decode($result, true) : null;
+                $errCode = is_array($errData) && isset($errData['error']) && is_array($errData['error'])
+                    ? (int)($errData['error']['code'] ?? 0)
+                    : 0;
+                if ($errCode === 131047) {
+                    throw new HttpException(
+                        'Pasaron más de 24 horas desde el último mensaje del contacto. Envía la plantilla HSM "Saludo inicial" para reabrir la conversación.',
+                        422
+                    );
+                }
                 throw new HttpException('Error al enviar por WhatsApp', 502);
             }
 
@@ -785,10 +795,22 @@ final class CrmController
             $db   = Database::connection();
             $stmt = $db->prepare(
                 'SELECT id, nombre, template_name, idioma, categoria, header_texto, body_texto, footer_texto, variables, activo
-                 FROM whatsapp_templates WHERE empresa_id = ? ORDER BY nombre ASC'
+                 FROM whatsapp_templates WHERE empresa_id = ? AND activo = 1 ORDER BY nombre ASC'
             );
             $stmt->execute([$empresaId]);
-            Response::success($stmt->fetchAll());
+            $rows = $stmt->fetchAll();
+            foreach ($rows as &$tplRow) {
+                if (is_array($tplRow) && isset($tplRow['variables'])) {
+                    $decoded = is_string($tplRow['variables'])
+                        ? json_decode($tplRow['variables'], true)
+                        : $tplRow['variables'];
+                    $tplRow['variables'] = (is_array($decoded) && count($decoded) > 0)
+                        ? array_values($decoded)
+                        : null;
+                }
+            }
+            unset($tplRow);
+            Response::success($rows);
         } catch (HttpException $e) {
             Response::error($e->getMessage(), null, $e->statusCode());
         } catch (Throwable $e) {
@@ -889,11 +911,13 @@ final class CrmController
                 'to'                => $conv['phone_number'],
                 'type'              => 'template',
                 'template'          => [
-                    'name'       => $tpl['template_name'],
-                    'language'   => ['code' => $tpl['idioma']],
-                    'components' => $components,
+                    'name'     => $tpl['template_name'],
+                    'language' => ['code' => $tpl['idioma']],
                 ],
             ];
+            if (!empty($components)) {
+                $payload['template']['components'] = $components;
+            }
 
             $apiUrl = 'https://graph.facebook.com/v25.0/' . $wa['phone_number_id'] . '/messages';
             $ctx    = stream_context_create(['http' => [
@@ -910,10 +934,18 @@ final class CrmController
                 throw new HttpException('Meta error: ' . ($resp['error']['message'] ?? 'desconocido'), 502);
             }
 
+            // Resolver variables en el body para guardar texto legible en historial
+            $bodyLegible = (string)$tpl['body_texto'];
+            if (is_array($variables)) {
+                foreach ($variables as $k => $v) {
+                    $bodyLegible = str_replace('{{' . $k . '}}', (string)$v, $bodyLegible);
+                }
+            }
+
             // Guardar como OUTBOUND en historial
             $db->prepare(
                 'INSERT INTO whatsapp_messages (conversation_id, direction, message_text) VALUES (?, "OUTBOUND", ?)'
-            )->execute([$convId, "[Template: {$tpl['nombre']}] " . $tpl['body_texto']]);
+            )->execute([$convId, "[Template: {$tpl['nombre']}] " . $bodyLegible]);
 
             Response::success(['sent' => true]);
         } catch (HttpException $e) {
@@ -979,10 +1011,16 @@ final class CrmController
             $templates = $data['data'] ?? [];
             $importados = 0; $actualizados = 0;
 
+            // Desactivar siempre el template de prueba en inglés de Meta
+            $db->prepare("UPDATE whatsapp_templates SET activo = 0 WHERE empresa_id = ? AND template_name = 'hello_world'")
+               ->execute([$empresaId]);
+
             foreach ($templates as $tpl) {
                 if (($tpl['status'] ?? '') !== 'APPROVED') continue;
 
                 $nombre      = $tpl['name'];
+                if (strtolower((string)$nombre) === 'hello_world') continue;
+                $nombreVisible = $nombre === 'saludo_inicial_es' ? 'Saludo inicial' : $nombre;
                 $idioma      = $tpl['language'] ?? 'es';
                 $categoria   = $tpl['category'] ?? 'UTILITY';
                 $headerTexto = null; $bodyTexto = ''; $footerTexto = null;
@@ -1013,10 +1051,10 @@ final class CrmController
 
                 if ($existingId) {
                     $db->prepare(
-                        'UPDATE whatsapp_templates SET nombre=?, idioma=?, categoria=?, header_texto=?, body_texto=?, footer_texto=?, variables=?, activo=1
+                        'UPDATE whatsapp_templates SET idioma=?, categoria=?, header_texto=?, body_texto=?, footer_texto=?, variables=?, activo=1
                          WHERE id=?'
                     )->execute([
-                        $nombre, $idioma, $categoria, $headerTexto, $bodyTexto, $footerTexto,
+                        $idioma, $categoria, $headerTexto, $bodyTexto, $footerTexto,
                         $variables ? json_encode($variables) : null,
                         $existingId,
                     ]);
@@ -1026,7 +1064,7 @@ final class CrmController
                         'INSERT INTO whatsapp_templates (empresa_id, nombre, template_name, idioma, categoria, header_texto, body_texto, footer_texto, variables)
                          VALUES (?,?,?,?,?,?,?,?,?)'
                     )->execute([
-                        $empresaId, $nombre, $nombre, $idioma, $categoria,
+                        $empresaId, $nombreVisible, $nombre, $idioma, $categoria,
                         $headerTexto, $bodyTexto, $footerTexto,
                         $variables ? json_encode($variables) : null,
                     ]);
@@ -1126,7 +1164,7 @@ final class CrmController
                 $payload['template']['components'] = $components;
             }
 
-            $ch = curl_init("https://graph.facebook.com/v19.0/{$config['phone_number_id']}/messages");
+            $ch = curl_init("https://graph.facebook.com/v25.0/{$config['phone_number_id']}/messages");
             curl_setopt_array($ch, [
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_POST           => true,
@@ -1150,9 +1188,9 @@ final class CrmController
 
             $waMessageId = $metaData['messages'][0]['id'];
 
-            // Buscar o crear conversación
+            // Buscar o crear conversación (esquema real: user_name, last_activity)
             $stmtConv = $db->prepare(
-                'SELECT id, contact_name FROM whatsapp_conversations
+                'SELECT id, user_name FROM whatsapp_conversations
                  WHERE phone_number = ? AND empresa_id = ? LIMIT 1'
             );
             $stmtConv->execute([$telefono, $empresaId]);
@@ -1161,36 +1199,49 @@ final class CrmController
             if ($conv) {
                 $convId = (int)$conv['id'];
                 $db->prepare(
-                    'UPDATE whatsapp_conversations SET contact_name = ?, updated_at = NOW() WHERE id = ?'
+                    'UPDATE whatsapp_conversations SET user_name = ?, last_activity = NOW() WHERE id = ?'
                 )->execute([$nombre, $convId]);
             } else {
                 $db->prepare(
                     "INSERT INTO whatsapp_conversations
-                       (empresa_id, phone_number, contact_name, estado_lead, leido, created_at, updated_at)
+                       (empresa_id, phone_number, user_name, estado_lead, leido, last_activity, created_at)
                      VALUES (?, ?, ?, 'NUEVO', 1, NOW(), NOW())"
                 )->execute([$empresaId, $telefono, $nombre]);
                 $convId = (int)$db->lastInsertId();
             }
 
             // Resolver body con variables para guardar el mensaje legible
-            $bodyTexto = $template['body_texto'];
+            $bodyTexto = (string)$template['body_texto'];
             foreach ($variables as $k => $v) {
                 $bodyTexto = str_replace('{{'.$k.'}}', (string)$v, $bodyTexto);
             }
+            $mensajeHistorial = "[Template: {$template['nombre']}] " . $bodyTexto;
 
-            // Guardar mensaje saliente
-            $db->prepare(
-                "INSERT INTO whatsapp_messages
-                   (conversation_id, direction, message_type, content, wa_message_id, respondido_por, created_at)
-                 VALUES (?, 'outbound', 'template', ?, ?, ?, NOW())"
-            )->execute([$convId, $bodyTexto, $waMessageId, $userId]);
+            // Guardar mensaje saliente (con fallback si respondido_por no existe)
+            try {
+                $db->prepare(
+                    "INSERT INTO whatsapp_messages
+                       (conversation_id, direction, respondido_por, message_text)
+                     VALUES (?, 'OUTBOUND', ?, ?)"
+                )->execute([$convId, $userId, $mensajeHistorial]);
+            } catch (\Throwable $e) {
+                $db->prepare(
+                    "INSERT INTO whatsapp_messages
+                       (conversation_id, direction, message_text)
+                     VALUES (?, 'OUTBOUND', ?)"
+                )->execute([$convId, $mensajeHistorial]);
+            }
 
-            // Devolver conversación completa
+            // Devolver conversación completa (incluye alias contact_name para compatibilidad)
             $stmtRes = $db->prepare(
-                'SELECT id, phone_number, contact_name, estado_lead, leido FROM whatsapp_conversations WHERE id = ?'
+                'SELECT id, phone_number, user_name, user_name AS contact_name, estado_lead, leido FROM whatsapp_conversations WHERE id = ?'
             );
             $stmtRes->execute([$convId]);
-            Response::success($stmtRes->fetch());
+            $convRes = $stmtRes->fetch();
+            if (is_array($convRes)) {
+                $convRes['wa_message_id'] = $waMessageId;
+            }
+            Response::success($convRes);
 
         } catch (HttpException $e) {
             Response::error($e->getMessage(), null, $e->statusCode());
