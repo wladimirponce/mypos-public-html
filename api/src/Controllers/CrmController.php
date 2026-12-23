@@ -123,7 +123,7 @@ final class CrmController
         try {
             [$empresaId] = $this->auth();
 
-            $id = (int)($params['id'] ?? 0);
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
             if ($id <= 0) throw new HttpException('ID inválido', 400);
 
             $db   = Database::connection();
@@ -165,7 +165,7 @@ final class CrmController
         try {
             [$empresaId] = $this->auth();
 
-            $id = (int)($params['id'] ?? 0);
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
             if ($id <= 0) throw new HttpException('ID inválido', 400);
 
             $body = Request::json();
@@ -230,7 +230,7 @@ final class CrmController
     {
         try {
             [$empresaId] = $this->auth();
-            $id = (int)($params['id'] ?? 0);
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
             if ($id <= 0) throw new HttpException('ID inválido', 400);
 
             $db   = Database::connection();
@@ -301,7 +301,7 @@ final class CrmController
     {
         try {
             [$empresaId, $userId] = $this->auth();
-            $id = (int)($params['id'] ?? 0);
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
             if ($id <= 0) throw new HttpException('ID inválido', 400);
 
             $db   = Database::connection();
@@ -474,7 +474,7 @@ final class CrmController
     {
         try {
             [$empresaId] = $this->auth();
-            $id = (int)($params['id'] ?? 0);
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
             if ($id <= 0) throw new HttpException('ID inválido', 400);
 
             $db = Database::connection();
@@ -586,7 +586,7 @@ final class CrmController
         try {
             [$empresaId, $userId] = $this->auth();
 
-            $id = (int)($params['id'] ?? 0);
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
             if ($id <= 0) throw new HttpException('ID inválido', 400);
 
             $body = Request::json();
@@ -1460,6 +1460,59 @@ final class CrmController
         } catch (Throwable $e) {
             error_log('[ejecutarSeguimiento] ' . $e->getMessage());
             Response::error('Error al ejecutar seguimiento del CRM', null, 500);
+        }
+    }
+
+    public function programarSeguimiento(): void
+    {
+        try {
+            [$empresaId, $userId] = $this->auth();
+            $body = Request::json();
+            $rawItems = $body['items'] ?? [];
+            $items = is_array($rawItems) ? array_values($rawItems) : [];
+            $programadoPara = isset($body['programado_para']) && is_string($body['programado_para'])
+                ? $body['programado_para']
+                : '';
+            $titulo = isset($body['titulo']) && is_string($body['titulo'])
+                ? $body['titulo']
+                : null;
+            $result = (new \Mypos\Services\CrmSeguimientoService())->programar($empresaId, $userId, $programadoPara, $items, $titulo);
+            Response::success($result);
+        } catch (HttpException $e) {
+            Response::error($e->getMessage(), null, $e->statusCode());
+        } catch (Throwable $e) {
+            error_log('[programarSeguimiento] ' . $e->getMessage());
+            Response::error('Error al programar seguimiento del CRM', null, 500);
+        }
+    }
+
+    public function listarSeguimientosProgramados(): void
+    {
+        try {
+            [$empresaId] = $this->auth();
+            $rows = (new \Mypos\Services\CrmSeguimientoService())->listarProgramados($empresaId);
+            Response::success(['items' => $rows]);
+        } catch (HttpException $e) {
+            Response::error($e->getMessage(), null, $e->statusCode());
+        } catch (Throwable $e) {
+            error_log('[listarSeguimientosProgramados] ' . $e->getMessage());
+            Response::error('Error al listar seguimientos programados', null, 500);
+        }
+    }
+
+    /** @param array<string, mixed> $params */
+    public function cancelarSeguimientoProgramado(array $params = []): void
+    {
+        try {
+            [$empresaId] = $this->auth();
+            $id = isset($params['id']) && is_numeric($params['id']) ? (int)$params['id'] : 0;
+            $result = (new \Mypos\Services\CrmSeguimientoService())->cancelarProgramado($empresaId, $id);
+            Response::success($result);
+        } catch (HttpException $e) {
+            Response::error($e->getMessage(), null, $e->statusCode());
+        } catch (Throwable $e) {
+            error_log('[cancelarSeguimientoProgramado] ' . $e->getMessage());
+            Response::error('Error al cancelar seguimiento programado', null, 500);
         }
     }
 }

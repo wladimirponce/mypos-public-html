@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mypos\Services;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Mypos\Config\Database;
 use Mypos\Core\HttpException;
 use PDO;
@@ -253,7 +255,7 @@ final class CrmSeguimientoService
      * @param array<int, mixed> $items
      * @return array<string, mixed>
      */
-    public function ejecutar(int $empresaId, int $userId, array $items): array
+    public function ejecutar(int $empresaId, int $userId, array $items, bool $autoFallbackTemplate = false): array
     {
         if (count($items) === 0) {
             throw new HttpException('No hay destinatarios seleccionados para enviar', 422);
@@ -278,6 +280,7 @@ final class CrmSeguimientoService
 
         $apiUrl = 'https://graph.facebook.com/v25.0/' . $phoneNumberId . '/messages';
         $templatesById = [];
+        $templatesByName = [];
         $stmtT = $db->prepare(
             'SELECT id, nombre, template_name, idioma, body_texto, variables FROM whatsapp_templates WHERE empresa_id = ? AND activo = 1'
         );
@@ -285,6 +288,10 @@ final class CrmSeguimientoService
         $tplRows = $stmtT->fetchAll(PDO::FETCH_ASSOC);
         foreach ($tplRows as $tRow) {
             $templatesById[$this->toInt($tRow['id'] ?? 0)] = $tRow;
+            $tNameLower = strtolower($this->toStr($tRow['template_name'] ?? ''));
+            if ($tNameLower !== '') {
+                $templatesByName[$tNameLower] = $tRow;
+            }
         }
 
         $stmtConv = $db->prepare(
@@ -385,6 +392,21 @@ final class CrmSeguimientoService
             }
 
             $metaResult = $this->sendMetaRequest($apiUrl, $accessToken, $payload);
+
+            // Si era un envío programado en TEXTO y al ejecutarse ya venció la ventana de 24 h (131047),
+            // reintentar automáticamente con la plantilla HSM aprobada correspondiente.
+            if (!$metaResult['ok'] && $autoFallbackTemplate && $modo === 'TEXTO' && $metaResult['code'] === 131047) {
+                $fallbackTpl = $accion === 'SALUDO_CLIENTE'
+                    ? ($templatesByName[self::TEMPLATE_CLIENTE] ?? $templatesByName[self::TEMPLATE_FALLBACK] ?? null)
+                    : ($templatesByName[self::TEMPLATE_VENTA] ?? $templatesByName[self::TEMPLATE_FALLBACK] ?? null);
+                if ($fallbackTpl !== null) {
+                    $built = $this->buildTemplatePayload($fallbackTpl, $toPhone, $nombreSaludo);
+                    $modo = 'TEMPLATE';
+                    $historialTexto = $built['historial'];
+                    $metaResult = $this->sendMetaRequest($apiUrl, $accessToken, $built['payload']);
+                }
+            }
+
             if ($metaResult['ok']) {
                 $enviados++;
                 $this->persistOutboundMessage($db, $convId, $userId, $historialTexto);
@@ -423,6 +445,259 @@ final class CrmSeguimientoService
             'enviados' => $enviados,
             'errores' => $errores,
             'detalle' => $detalle,
+        ];
+    }
+
+    /**
+     * @param array<int, mixed> $items
+     * @return array<string, mixed>
+     */
+    public function programar(int $empresaId, int $userId, string $programadoParaRaw, array $items, ?string $titulo = null): array
+    {
+        $cleanItems = [];
+        foreach ($items as $rawItem) {
+            if (!is_array($rawItem)) {
+                continue;
+            }
+            if ($this->toInt($rawItem['conversation_id'] ?? 0) > 0) {
+                $cleanItems[] = $rawItem;
+            }
+        }
+        if (count($cleanItems) === 0) {
+            throw new HttpException('No hay destinatarios seleccionados para programar', 422);
+        }
+
+        $tz = new DateTimeZone((string) (getenv('APP_TIMEZONE') ?: 'America/Santiago'));
+        $rawDate = trim(str_replace('T', ' ', $programadoParaRaw));
+        if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $rawDate) === 1) {
+            $rawDate .= ':00';
+        }
+        $dt = DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $rawDate, $tz);
+        if ($dt === false || $dt->format('Y-m-d H:i:s') !== $rawDate) {
+            throw new HttpException('Fecha y hora programada inválida. Usa formato YYYY-MM-DD HH:MM.', 422);
+        }
+        $now = new DateTimeImmutable('now', $tz);
+        if ($dt->getTimestamp() < ($now->getTimestamp() - 60)) {
+            throw new HttpException('La fecha y hora programada debe ser futura.', 422);
+        }
+
+        $programadoPara = $dt->format('Y-m-d H:i:s');
+        $itemsJson = json_encode($cleanItems, JSON_UNESCAPED_UNICODE);
+        if ($itemsJson === false) {
+            throw new HttpException('No se pudo serializar la lista de destinatarios', 422);
+        }
+
+        $cleanTitulo = $titulo !== null ? mb_substr(trim($titulo), 0, 160) : '';
+        if ($cleanTitulo === '') {
+            $cleanTitulo = 'Seguimiento inteligente (' . count($cleanItems) . ' contactos)';
+        }
+
+        $db = Database::connection();
+        $this->ensureScheduledTable($db);
+
+        $stmt = $db->prepare(
+            'INSERT INTO crm_seguimientos_programados (empresa_id, creado_por, titulo, programado_para, estado, items_json, total)
+             VALUES (?, ?, ?, ?, "PENDIENTE", ?, ?)'
+        );
+        $stmt->execute([$empresaId, $userId, $cleanTitulo, $programadoPara, $itemsJson, count($cleanItems)]);
+        $id = (int) $db->lastInsertId();
+
+        return [
+            'id' => $id,
+            'titulo' => $cleanTitulo,
+            'programado_para' => $programadoPara,
+            'estado' => 'PENDIENTE',
+            'total' => count($cleanItems),
+        ];
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public function listarProgramados(int $empresaId): array
+    {
+        $db = Database::connection();
+        $this->ensureScheduledTable($db);
+
+        $stmt = $db->prepare(
+            'SELECT id, titulo, programado_para, estado, total, enviados, errores, error_detalle, ejecutado_at, created_at
+             FROM crm_seguimientos_programados
+             WHERE empresa_id = ?
+             ORDER BY FIELD(estado, "PENDIENTE", "PROCESANDO", "ERROR", "COMPLETADO", "CANCELADO"), programado_para ASC, id DESC
+             LIMIT 30'
+        );
+        $stmt->execute([$empresaId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** @return array{cancelled: bool, id: int} */
+    public function cancelarProgramado(int $empresaId, int $id): array
+    {
+        if ($id <= 0) {
+            throw new HttpException('ID de programación inválido', 400);
+        }
+        $db = Database::connection();
+        $this->ensureScheduledTable($db);
+
+        $stmt = $db->prepare(
+            'UPDATE crm_seguimientos_programados SET estado = "CANCELADO" WHERE id = ? AND empresa_id = ? AND estado = "PENDIENTE"'
+        );
+        $stmt->execute([$id, $empresaId]);
+        if ($stmt->rowCount() === 0) {
+            throw new HttpException('Programación no encontrada o ya ejecutada', 404);
+        }
+        return ['cancelled' => true, 'id' => $id];
+    }
+
+    /** @return array{procesados: int, enviados: int, errores: int} */
+    public function procesarProgramados(?int $onlyEmpresaId = null): array
+    {
+        $db = Database::connection();
+        $this->ensureScheduledTable($db);
+
+        $now = date('Y-m-d H:i:s');
+        if ($onlyEmpresaId !== null && $onlyEmpresaId > 0) {
+            $stmt = $db->prepare(
+                'SELECT id, empresa_id, creado_por, items_json
+                 FROM crm_seguimientos_programados
+                 WHERE estado = "PENDIENTE" AND programado_para <= ? AND empresa_id = ?
+                 ORDER BY programado_para ASC, id ASC
+                 LIMIT 20'
+            );
+            $stmt->execute([$now, $onlyEmpresaId]);
+        } else {
+            $stmt = $db->prepare(
+                'SELECT id, empresa_id, creado_por, items_json
+                 FROM crm_seguimientos_programados
+                 WHERE estado = "PENDIENTE" AND programado_para <= ?
+                 ORDER BY programado_para ASC, id ASC
+                 LIMIT 20'
+            );
+            $stmt->execute([$now]);
+        }
+
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $procesados = 0;
+        $totalEnviados = 0;
+        $totalErrores = 0;
+
+        $claimStmt = $db->prepare(
+            'UPDATE crm_seguimientos_programados SET estado = "PROCESANDO" WHERE id = ? AND estado = "PENDIENTE"'
+        );
+        $doneStmt = $db->prepare(
+            'UPDATE crm_seguimientos_programados
+             SET estado = ?, enviados = ?, errores = ?, resultado_json = ?, error_detalle = ?, ejecutado_at = NOW()
+             WHERE id = ?'
+        );
+
+        foreach ($rows as $row) {
+            $jobId = $this->toInt($row['id'] ?? 0);
+            $empId = $this->toInt($row['empresa_id'] ?? 0);
+            $creadoPor = $this->toInt($row['creado_por'] ?? 0);
+            $itemsRaw = json_decode($this->toStr($row['items_json'] ?? '[]'), true);
+            $items = is_array($itemsRaw) ? array_values($itemsRaw) : [];
+
+            $claimStmt->execute([$jobId]);
+            if ($claimStmt->rowCount() !== 1) {
+                continue;
+            }
+
+            $procesados++;
+            try {
+                $res = $this->ejecutar($empId, $creadoPor, $items, true);
+                $enviados = $this->toInt($res['enviados'] ?? 0);
+                $errores = $this->toInt($res['errores'] ?? 0);
+                $estadoFinal = ($enviados === 0 && $errores > 0) ? 'ERROR' : 'COMPLETADO';
+                $resJson = json_encode($res['detalle'] ?? [], JSON_UNESCAPED_UNICODE);
+                $doneStmt->execute([
+                    $estadoFinal,
+                    $enviados,
+                    $errores,
+                    $resJson !== false ? $resJson : null,
+                    $errores > 0 ? "Revisa el detalle: {$errores} error(es)" : null,
+                    $jobId,
+                ]);
+                $totalEnviados += $enviados;
+                $totalErrores += $errores;
+            } catch (Throwable $e) {
+                $doneStmt->execute([
+                    'ERROR',
+                    0,
+                    count($items),
+                    null,
+                    mb_substr($e->getMessage(), 0, 1000),
+                    $jobId,
+                ]);
+                $totalErrores += max(1, count($items));
+            }
+        }
+
+        return [
+            'procesados' => $procesados,
+            'enviados' => $totalEnviados,
+            'errores' => $totalErrores,
+        ];
+    }
+
+    private function ensureScheduledTable(PDO $db): void
+    {
+        $db->exec(
+            "CREATE TABLE IF NOT EXISTS crm_seguimientos_programados (
+                id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                empresa_id      BIGINT UNSIGNED NOT NULL,
+                creado_por      BIGINT UNSIGNED NOT NULL,
+                titulo          VARCHAR(160)    NULL DEFAULT NULL,
+                programado_para DATETIME        NOT NULL,
+                estado          ENUM('PENDIENTE','PROCESANDO','COMPLETADO','ERROR','CANCELADO') NOT NULL DEFAULT 'PENDIENTE',
+                items_json      LONGTEXT        NOT NULL,
+                total           INT             NOT NULL DEFAULT 0,
+                enviados        INT             NOT NULL DEFAULT 0,
+                errores         INT             NOT NULL DEFAULT 0,
+                resultado_json  LONGTEXT        NULL DEFAULT NULL,
+                error_detalle   TEXT            NULL DEFAULT NULL,
+                ejecutado_at    DATETIME        NULL DEFAULT NULL,
+                created_at      TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at      TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (id),
+                KEY idx_csp_empresa_estado (empresa_id, estado, programado_para),
+                KEY idx_csp_pendientes (estado, programado_para),
+                CONSTRAINT fk_csp_empresa FOREIGN KEY (empresa_id) REFERENCES empresas (id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $tpl
+     * @return array{payload: array<string, mixed>, historial: string}
+     */
+    private function buildTemplatePayload(array $tpl, string $toPhone, string $nombreSaludo): array
+    {
+        $tplVars = $this->decodeVars($tpl['variables'] ?? null);
+        $bodyTpl = $this->toStr($tpl['body_texto'] ?? '');
+        $payloadTpl = [
+            'name' => $this->toStr($tpl['template_name'] ?? ''),
+            'language' => ['code' => $this->toStr($tpl['idioma'] ?? 'es')],
+        ];
+        $bodyLegible = $bodyTpl;
+
+        if (count($tplVars) > 0) {
+            $valor = $nombreSaludo !== '' ? $nombreSaludo : 'estimado/a';
+            $payloadTpl['components'] = [
+                [
+                    'type' => 'body',
+                    'parameters' => [['type' => 'text', 'text' => $valor]],
+                ],
+            ];
+            $bodyLegible = str_replace('{{1}}', $valor, $bodyLegible);
+        }
+
+        $tplNombre = $this->toStr($tpl['nombre'] ?? '');
+        return [
+            'payload' => [
+                'messaging_product' => 'whatsapp',
+                'to' => $toPhone,
+                'type' => 'template',
+                'template' => $payloadTpl,
+            ],
+            'historial' => "[Template: {$tplNombre}] {$bodyLegible}",
         ];
     }
 
@@ -716,13 +991,13 @@ final class CrmSeguimientoService
 
     /**
      * @param array<string, mixed> $payload
-     * @return array{ok: bool, error: string}
+     * @return array{ok: bool, error: string, code: int}
      */
     private function sendMetaRequest(string $apiUrl, string $accessToken, array $payload): array
     {
         $encoded = json_encode($payload, JSON_UNESCAPED_UNICODE);
         if ($encoded === false) {
-            return ['ok' => false, 'error' => 'No se pudo serializar el payload'];
+            return ['ok' => false, 'error' => 'No se pudo serializar el payload', 'code' => 0];
         }
 
         $ctx = stream_context_create([
@@ -740,7 +1015,7 @@ final class CrmSeguimientoService
         restore_error_handler();
 
         if ($result === false) {
-            return ['ok' => false, 'error' => 'Sin respuesta de Meta Cloud API'];
+            return ['ok' => false, 'error' => 'Sin respuesta de Meta Cloud API', 'code' => 0];
         }
 
         $decoded = json_decode($result, true);
@@ -748,12 +1023,12 @@ final class CrmSeguimientoService
             $code = $this->toInt($decoded['error']['code'] ?? 0);
             $msg = $this->toStr($decoded['error']['message'] ?? 'Error de Meta');
             if ($code === 131047) {
-                return ['ok' => false, 'error' => 'Ventana de 24 h vencida (requiere plantilla HSM aprobada)'];
+                return ['ok' => false, 'error' => 'Ventana de 24 h vencida (requiere plantilla HSM aprobada)', 'code' => 131047];
             }
-            return ['ok' => false, 'error' => $code > 0 ? "Meta ({$code}): {$msg}" : $msg];
+            return ['ok' => false, 'error' => $code > 0 ? "Meta ({$code}): {$msg}" : $msg, 'code' => $code];
         }
 
-        return ['ok' => true, 'error' => ''];
+        return ['ok' => true, 'error' => '', 'code' => 0];
     }
 
     private function persistOutboundMessage(PDO $db, int $convId, int $userId, string $messageText): void

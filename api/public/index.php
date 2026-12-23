@@ -408,6 +408,9 @@ $router->post('/api/v1/crm/broadcast',                     protectedRoute([$crmC
 $router->post('/api/v1/crm/conversations/iniciar',         protectedRoute([$crmController, 'iniciarConversacion'], 'crm.gestionar'));
 $router->get('/api/v1/crm/seguimiento/analizar',           protectedRoute([$crmController, 'analizarSeguimiento'], 'crm.ver'));
 $router->post('/api/v1/crm/seguimiento/ejecutar',          protectedRoute([$crmController, 'ejecutarSeguimiento'], 'crm.enviar'));
+$router->post('/api/v1/crm/seguimiento/programar',         protectedRoute([$crmController, 'programarSeguimiento'], 'crm.enviar'));
+$router->get('/api/v1/crm/seguimiento/programados',        protectedRoute([$crmController, 'listarSeguimientosProgramados'], 'crm.ver'));
+$router->delete('/api/v1/crm/seguimiento/programados/{id}', protectedRoute([$crmController, 'cancelarSeguimientoProgramado'], 'crm.enviar'));
 
 $whatsappController = new \Mypos\Controllers\WhatsappController();
 $router->post('/api/v1/whatsapp/token', authenticatedRoute([$whatsappController, 'generateToken']));

@@ -8,7 +8,7 @@ SELECT
     'Saludo cliente MyPOS',
     'saludo_cliente_mypos_es',
     'es',
-    'UTILITY',
+    'MARKETING',
     NULL,
     'Hola {{1}}, te saludamos desde el equipo de MyPOS. Queríamos saber cómo estás y cómo ha funcionado el sistema en tu negocio. Si necesitas apoyo en algo, escríbenos por aquí.',
     'Responde este mensaje para conversar.',

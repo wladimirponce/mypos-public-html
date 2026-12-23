@@ -71,6 +71,22 @@ try {
 try {
     $resumen = (new AlertasRunner())->run($onlyEmpresa);
 
+    // Despachar seguimientos programados del CRM sin afectar las alertas ni el exit code.
+    try {
+        $segRes = (new \Mypos\Services\CrmSeguimientoService())->procesarProgramados($onlyEmpresa);
+        if ($segRes['procesados'] > 0) {
+            echo sprintf(
+                "[%s] crm-seguimiento procesados=%d enviados=%d errores=%d\n",
+                date('Y-m-d H:i:s'),
+                $segRes['procesados'],
+                $segRes['enviados'],
+                $segRes['errores']
+            );
+        }
+    } catch (Throwable $segErr) {
+        fwrite(STDERR, '[' . date('Y-m-d H:i:s') . '] [crm-seguimiento] ' . $segErr->getMessage() . "\n");
+    }
+
     $linea = sprintf(
         '[%s] chequeos=[%s] empresas=%d avisos=%d%s',
         date('Y-m-d H:i:s'),
